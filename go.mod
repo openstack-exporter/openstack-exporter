@@ -2,8 +2,6 @@ module github.com/openstack-exporter/openstack-exporter
 
 go 1.26.5
 
-replace github.com/gophercloud/gophercloud/v2 => github.com/zhmarvi/gophercloud/v2 v2.0.0-20261028022029-22ee261e1edd
-
 require (
 	github.com/alecthomas/kingpin/v2 v2.4.0
 	github.com/gophercloud/gophercloud/v2 v2.16.0

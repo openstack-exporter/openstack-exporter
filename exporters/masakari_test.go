@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/gophercloud/gophercloud/v2"
 	openstack "github.com/gophercloud/gophercloud/v2/openstack"
 	"github.com/gophercloud/gophercloud/v2/openstack/instanceha/v1/segments"
@@ -22,6 +23,34 @@ import (
 
 const masakariTestNotification = `{"id":11,"notification_uuid":"event","source_host_uuid":"host","type":"COMPUTE_HOST","status":"finished","generated_time":"2026-10-25T12:00:00.123456","updated_at":null}`
 const masakariOldNotification = `{"id":12,"notification_uuid":"old","source_host_uuid":"host","type":"VM","status":"running","generated_time":"2020-01-01T00:00:00","updated_at":null}`
+
+func TestMasakariDefaultFlags(t *testing.T) {
+	previousLookback, previousTimeout, previousVMoves := *masakariLookback, *masakariTimeout, *masakariVMoves
+	t.Cleanup(func() {
+		*masakariLookback, *masakariTimeout, *masakariVMoves = previousLookback, previousTimeout, previousVMoves
+	})
+	if _, err := kingpin.CommandLine.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if *masakariLookback != 24*time.Hour || *masakariTimeout != 30*time.Second || !*masakariVMoves {
+		t.Fatalf("unexpected defaults: lookback=%s timeout=%s vmoves=%t", *masakariLookback, *masakariTimeout, *masakariVMoves)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"versions":[{"id":"v1.0","status":"CURRENT","min_version":"1.0","version":"1.3"}]}`)
+	}))
+	t.Cleanup(server.Close)
+	exporter, err := NewMasakariExporter(&ExporterConfig{
+		ClientV2: &gophercloud.ServiceClient{ProviderClient: &gophercloud.ProviderClient{}, Endpoint: server.URL + "/v1/", Type: "instance-ha"},
+		Prefix:   "openstack",
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("failed to create exporter with CLI defaults: %v", err)
+	}
+	if exporter.lookback != 24*time.Hour || exporter.timeout != 30*time.Second || !exporter.collectVMoves {
+		t.Fatal("exporter did not apply the CLI defaults")
+	}
+}
 
 func masakariTestExporter(t *testing.T, handler http.HandlerFunc, disabled []string, slow bool) (*MasakariExporter, *prometheus.Registry) {
 	t.Helper()

@@ -60,7 +60,7 @@ var defaultMasakariMetrics = []Metric{
 
 func NewMasakariExporter(config *ExporterConfig, logger *slog.Logger) (*MasakariExporter, error) {
 	if *masakariLookback < 0 || *masakariTimeout <= 0 {
-		return nil, fmt.Errorf("Masakari lookback must be nonnegative and scrape timeout must be positive")
+		return nil, fmt.Errorf("masakari lookback must be nonnegative and scrape timeout must be positive")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *masakariTimeout)
 	defer cancel()

@@ -4,11 +4,17 @@ import (
 	"log"
 	"testing"
 
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/openstack-exporter/openstack-exporter/integration/clients"
 )
 
 func TestMasakariIntegration(t *testing.T) {
 	clients.RequireLong(t)
+
+	// Apply CLI defaults when starting the exporter directly in this test.
+	if _, err := kingpin.CommandLine.Parse(nil); err != nil {
+		t.Fatalf("Failed to initialize exporter flags: %v", err)
+	}
 
 	failWithBody := func(t *testing.T, body string, msg string, args ...interface{}) {
 		t.Helper()

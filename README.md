@@ -255,11 +255,11 @@ clouds:
 Masakari uses the Keystone service type `instance-ha` and the metric prefix
 `openstack_masakari`. Configure collection with:
 
-- `--masakari-notification-lookback=24h`: notification history window; `0s`
+* `--masakari-notification-lookback=24h`: notification history window; `0s`
   includes all retained history. New and running notifications are always included.
-- `--no-masakari-collect-vmoves`: disable VM move collection (enabled by default;
+* `--no-masakari-collect-vmoves`: disable VM move collection (enabled by default;
   requires API 1.3). `--disable-slow-metrics` also disables it.
-- `--masakari-scrape-timeout=30s`: timeout for the complete Masakari collection.
+* `--masakari-scrape-timeout=30s`: timeout for the complete Masakari collection.
 
 API microversions are negotiated automatically. Set `OS_INSTANCE_HA_API_VERSION`
 to select a supported version explicitly.

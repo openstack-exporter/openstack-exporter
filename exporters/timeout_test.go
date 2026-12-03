@@ -23,13 +23,12 @@ func (f timeoutTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestAuthenticationTimeout(t *testing.T) {
-	httpClient := &http.Client{
-		Timeout: 25 * time.Millisecond,
-		Transport: timeoutTransport(func(r *http.Request) (*http.Response, error) {
-			<-r.Context().Done()
-			return nil, r.Context().Err()
-		}),
-	}
+	httpClient := &http.Client{Timeout: 25 * time.Millisecond}
+	// ConfigureClientTransport replaces HTTPClient.Transport, so pass the blocking transport explicitly.
+	transport := timeoutTransport(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
 	start := time.Now()
 	_, err := AuthenticatedClientV2(&clientconfig.ClientOpts{
 		EnvPrefix: "TIMEOUT_TEST_",
@@ -38,7 +37,7 @@ func TestAuthenticationTimeout(t *testing.T) {
 			AuthURL: "http://identity/v3", Username: "reader", Password: "test", UserDomainName: "Default",
 		},
 		HTTPClient: httpClient,
-	}, nil, &clientconfig.Cloud{})
+	}, transport, &clientconfig.Cloud{})
 	require.ErrorContains(t, err, "context deadline exceeded")
 	require.Less(t, time.Since(start), time.Second)
 }

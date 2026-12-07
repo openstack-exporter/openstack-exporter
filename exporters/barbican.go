@@ -13,6 +13,10 @@ import (
 // Barbican only lists the resources of the token's project, so these counts
 // are per project.
 
+// Barbican returns 10 items per page by default; a larger page keeps the
+// number of requests per scrape down for projects with many resources.
+const barbicanPageSize = 100
+
 var knownOrderStatuses = []string{"PENDING", "ACTIVE", "ERROR"}
 
 type BarbicanExporter struct {
@@ -44,7 +48,7 @@ func NewBarbicanExporter(config *ExporterConfig, logger *slog.Logger) (*Barbican
 }
 
 func ListSecrets(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
-	allPages, err := secrets.List(exporter.ClientV2, secrets.ListOpts{}).AllPages(ctx)
+	allPages, err := secrets.List(exporter.ClientV2, secrets.ListOpts{Limit: barbicanPageSize}).AllPages(ctx)
 	if err != nil {
 		return err
 	}
@@ -60,7 +64,7 @@ func ListSecrets(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<-
 }
 
 func ListSecretContainers(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
-	allPages, err := containers.List(exporter.ClientV2, containers.ListOpts{}).AllPages(ctx)
+	allPages, err := containers.List(exporter.ClientV2, containers.ListOpts{Limit: barbicanPageSize}).AllPages(ctx)
 	if err != nil {
 		return err
 	}
@@ -76,7 +80,7 @@ func ListSecretContainers(ctx context.Context, exporter *BaseOpenStackExporter, 
 }
 
 func ListOrders(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
-	allPages, err := orders.List(exporter.ClientV2, orders.ListOpts{}).AllPages(ctx)
+	allPages, err := orders.List(exporter.ClientV2, orders.ListOpts{Limit: barbicanPageSize}).AllPages(ctx)
 	if err != nil {
 		return err
 	}

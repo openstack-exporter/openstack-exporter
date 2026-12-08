@@ -12,10 +12,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Nova negotiates the exporter's default ceiling (newer than 2.88).
           - name: "master"
             openstack_version: "master"
             ubuntu_version: "24.04"
             additional_services: "openstack-cli-server"
+            nova_microversion: ""
+          # The legacy 2.87 path, as pinned by many existing deployments.
+          - name: "master-nova-2.87"
+            openstack_version: "master"
+            ubuntu_version: "24.04"
+            additional_services: "openstack-cli-server"
+            nova_microversion: "2.87"
     runs-on: ubuntu-${{ matrix.ubuntu_version }}
     name: Deploy OpenStack ${{ matrix.name }} with Nova and run compute integration tests
     steps:
@@ -39,6 +47,7 @@ jobs:
         env:
           DEVSTACK_PATH: ${{ github.workspace }}/devstack
           OS_BRANCH: ${{ matrix.openstack_version }}
+          NOVA_MICROVERSION: ${{ matrix.nova_microversion }}
       - name: Generate logs on failure
         run: ./script/collectlogs
         if: failure()

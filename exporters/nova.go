@@ -25,9 +25,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Latest supported microversion for Nova which provides all metrics
-// See also: https://github.com/openstack-exporter/openstack-exporter/issues/249
-const novaLatestSupportedMicroversion = "2.87"
+// NovaLatestSupportedMicroversion is the latest microversion the Nova
+// collectors are validated against: the maximum in 2025.1 Epoxy and 2025.2
+// Flamingo. Collectors cap individual requests where Nova removed data they
+// need (see withMaxMicroversion), so raising this does not lose metrics.
+// Clouds with a lower maximum negotiate their maximum.
+// See also: https://github.com/openstack-exporter/openstack-exporter/issues/651
+const NovaLatestSupportedMicroversion = "2.100"
 
 const (
 	// novaHypervisorResourcesMaxMicroversion is the last microversion at which
@@ -181,7 +185,7 @@ var defaultNovaMetrics = []Metric{
 func NewNovaExporter(config *ExporterConfig, logger *slog.Logger) (*NovaExporter, error) {
 	ctx := context.TODO()
 
-	err := utils.SetupClientMicroversionV2(ctx, config.ClientV2, "OS_COMPUTE_API_VERSION", novaLatestSupportedMicroversion, logger)
+	err := utils.SetupClientMicroversionV2(ctx, config.ClientV2, "OS_COMPUTE_API_VERSION", NovaLatestSupportedMicroversion, logger)
 	if err != nil {
 		return nil, err
 	}

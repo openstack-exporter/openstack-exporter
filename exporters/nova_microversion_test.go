@@ -145,7 +145,7 @@ func (suite *NovaMicroversionTestSuite) installNovaEmulation() {
 
 // negotiated is the microversion the exporter is expected to settle on.
 func (suite *NovaMicroversionTestSuite) negotiated() string {
-	return minMicroversion(suite.MaxMicroversion, novaLatestSupportedMicroversion)
+	return minMicroversion(suite.MaxMicroversion, NovaLatestSupportedMicroversion)
 }
 
 func minMicroversion(a, b string) string {

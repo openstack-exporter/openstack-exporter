@@ -7,6 +7,15 @@ source "$(dirname "$0")/../stackenv"
 
 set -eu
 
+# NOVA_MICROVERSION pins the compute microversion the exporter uses; empty
+# lets it negotiate. OS_COMPUTE_API_VERSION must not be set to an empty value,
+# and is cleared in the negotiating run so nothing from the environment pins it.
+if [[ -n "${NOVA_MICROVERSION:-}" ]]; then
+    export OS_COMPUTE_API_VERSION="${NOVA_MICROVERSION}"
+else
+    unset OS_COMPUTE_API_VERSION
+fi
+
 timeout="60m"
 
 LOG_DIR=${LOG_DIR:-}

@@ -23,6 +23,10 @@ type BaseOpenStackTestSuite struct {
 	ServiceName string
 	Prefix      string
 	Exporter    *OpenStackExporter
+	// BeforeExporter, when set, runs after the fixtures are installed and
+	// before the exporter is built, so a suite can change what the mocked
+	// cloud answers during microversion negotiation.
+	BeforeExporter func()
 }
 
 func (suite *BaseOpenStackTestSuite) SetResponseFromFixture(method string, statusCode int, url string, file string) {
@@ -180,6 +184,9 @@ func (suite *BaseOpenStackTestSuite) SetupTest() {
 
 	suite.teardownFixtures()
 	suite.installFixtures()
+	if suite.BeforeExporter != nil {
+		suite.BeforeExporter()
+	}
 
 	os.Setenv("OS_CLIENT_CONFIG_FILE", path.Join(baseFixturePath, "test_config.yaml"))
 
@@ -230,6 +237,14 @@ func (suite *BaseOpenStackTestSuite) TearDownTest() {
 func TestOpenStackSuites(t *testing.T) {
 	suite.Run(t, &CinderTestSuite{BaseOpenStackTestSuite: BaseOpenStackTestSuite{ServiceName: "volume"}})
 	suite.Run(t, &NovaTestSuite{BaseOpenStackTestSuite: BaseOpenStackTestSuite{ServiceName: "compute"}})
+	for _, maxMicroversion := range []string{"2.14", "2.35", "2.87", "2.88", "2.104"} {
+		t.Run("NovaMicroversion"+maxMicroversion, func(t *testing.T) {
+			suite.Run(t, &NovaMicroversionTestSuite{
+				BaseOpenStackTestSuite: BaseOpenStackTestSuite{ServiceName: "compute"},
+				MaxMicroversion:        maxMicroversion,
+			})
+		})
+	}
 	suite.Run(t, &NeutronTestSuite{BaseOpenStackTestSuite: BaseOpenStackTestSuite{ServiceName: "network"}})
 	suite.Run(t, &LoadbalancerTestSuite{BaseOpenStackTestSuite: BaseOpenStackTestSuite{ServiceName: "load-balancer"}})
 	suite.Run(t, &GlanceTestSuite{BaseOpenStackTestSuite: BaseOpenStackTestSuite{ServiceName: "image"}})

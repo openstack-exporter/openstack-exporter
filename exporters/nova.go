@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/aggregates"
@@ -26,6 +28,73 @@ import (
 // Latest supported microversion for Nova which provides all metrics
 // See also: https://github.com/openstack-exporter/openstack-exporter/issues/249
 const novaLatestSupportedMicroversion = "2.87"
+
+const (
+	// novaHypervisorResourcesMaxMicroversion is the last microversion at which
+	// GET /os-hypervisors/detail reports resource usage (vcpus, memory, disk,
+	// current_workload, cpu_info...). Microversion 2.88 removed those fields in
+	// favour of Placement. Nova keeps serving older microversions, so the
+	// hypervisor request is capped here and never sees the 2.88 shape.
+	novaHypervisorResourcesMaxMicroversion = "2.87"
+
+	// novaSecurityGroupsMaxMicroversion is the last microversion at which Nova
+	// serves the os-security-groups proxy API; from 2.36 it returns 404.
+	novaSecurityGroupsMaxMicroversion = "2.35"
+)
+
+// novaRemovedMetrics lists metrics whose source fields Nova stopped returning
+// at a microversion. When the negotiated microversion is at or above it, the
+// metrics are not registered at all: the fields would decode as zero and the
+// exporter would report a limit or usage of 0 that Nova never returned.
+var novaRemovedMetrics = []struct {
+	microversion string
+	metrics      []string
+	reason       string
+}{
+	{
+		microversion: "2.36",
+		metrics:      []string{"quota_fixed_ips", "quota_floating_ips", "quota_security_group_rules", "quota_security_groups"},
+		reason:       "Nova no longer reports network quotas, use the neutron exporter quota metrics instead",
+	},
+	{
+		microversion: "2.57",
+		metrics:      []string{"quota_injected_file_content_bytes", "quota_injected_file_path_bytes", "quota_injected_files"},
+		reason:       "Nova no longer reports personality (injected file) quotas",
+	},
+}
+
+// novaMetricRemovedAt returns the microversion and reason for which Nova no
+// longer provides data for the metric, if it does not at the given
+// microversion.
+func novaMetricRemovedAt(metric, microversion string) (string, string, bool) {
+	for _, removed := range novaRemovedMetrics {
+		if !slices.Contains(removed.metrics, metric) {
+			continue
+		}
+		if ok, err := utils.IsMicroversionAtLeast(microversion, removed.microversion); err == nil && ok {
+			return removed.microversion, removed.reason, true
+		}
+	}
+	return "", "", false
+}
+
+// withMaxMicroversion returns client unchanged when its microversion is not
+// above maxMicroversion, and otherwise a shallow copy that sends
+// maxMicroversion. The shared client is never modified, so other collectors
+// keep the negotiated microversion.
+func withMaxMicroversion(client *gophercloud.ServiceClient, maxMicroversion string) *gophercloud.ServiceClient {
+	above, err := utils.IsMicroversionAtLeast(client.Microversion, maxMicroversion)
+	if err != nil || !above || client.Microversion == maxMicroversion {
+		return client
+	}
+	capped := *client
+	capped.Microversion = maxMicroversion
+	return &capped
+}
+
+// novaSecurityGroupsMissing makes the missing os-security-groups API log once
+// per process instead of on every scrape.
+var novaSecurityGroupsMissing sync.Once
 
 var knownServerStatuses = map[string]int{
 	"ACTIVE":            0,
@@ -128,6 +197,12 @@ func NewNovaExporter(config *ExporterConfig, logger *slog.Logger) (*NovaExporter
 		if metric.Name == "server_status" {
 			metric.Labels = append(defaultNovaServerStatusLabels, config.NovaMetadataMapping.Labels...)
 		}
+		if removedAt, reason, removed := novaMetricRemovedAt(metric.Name, config.ClientV2.Microversion); removed {
+			logger.Info("metric not available at the negotiated Nova microversion, not collecting it",
+				"metric", metric.Name, "exporter", exporter.Name, "microversion", config.ClientV2.Microversion,
+				"removed_in", removedAt, "reason", reason)
+			continue
+		}
 		if exporter.isDeprecatedMetric(&metric) {
 			continue
 		}
@@ -168,15 +243,20 @@ func ListHypervisors(ctx context.Context, exporter *BaseOpenStackExporter, ch ch
 	var allAggregates []aggregates.Aggregate
 	var listOpts *hypervisors.ListOpts
 
+	// Microversion 2.88 removed every resource field these metrics read. Ask
+	// for the hypervisors at 2.87 at most, so a newer negotiated microversion
+	// cannot turn them into zeros.
+	client := withMaxMicroversion(exporter.ClientV2, novaHypervisorResourcesMaxMicroversion)
+
 	// Hypervisors API supports paging with limit from microversion 2.33.
 	// Keep explicit limit to avoid missing metrics on large clouds.
-	if ok, _ := utils.IsMicroversionAtLeast(exporter.ClientV2.Microversion, "2.33"); ok {
+	if ok, _ := utils.IsMicroversionAtLeast(client.Microversion, "2.33"); ok {
 		listOpts = &hypervisors.ListOpts{Limit: new(1000)}
 	} else {
 		listOpts = &hypervisors.ListOpts{}
 	}
 
-	allPagesHypervisors, err := hypervisors.List(exporter.ClientV2, listOpts).AllPages(ctx)
+	allPagesHypervisors, err := hypervisors.List(client, listOpts).AllPages(ctx)
 	if err != nil {
 		return err
 	}
@@ -294,21 +374,31 @@ func ListQuotas(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- 
 			return err
 		}
 
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_cores"].Metric, quotaSet.Cores, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_instances"].Metric, quotaSet.Instances, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_key_pairs"].Metric, quotaSet.KeyPairs, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_metadata_items"].Metric, quotaSet.MetadataItems, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_ram"].Metric, quotaSet.RAM, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_server_groups"].Metric, quotaSet.ServerGroups, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_server_group_members"].Metric, quotaSet.ServerGroupMembers, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_fixed_ips"].Metric, quotaSet.FixedIPs, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_floating_ips"].Metric, quotaSet.FloatingIPs, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_security_group_rules"].Metric, quotaSet.SecurityGroupRules, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_security_groups"].Metric, quotaSet.SecurityGroups, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_injected_file_content_bytes"].Metric, quotaSet.InjectedFileContentBytes, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_injected_file_path_bytes"].Metric, quotaSet.InjectedFilePathBytes, p.Name, p.ID)
-		collectNovaQuotaDetail(ch, exporter.Metrics["quota_injected_files"].Metric, quotaSet.InjectedFiles, p.Name, p.ID)
-
+		quotas := map[string]quotasets.QuotaDetail{
+			"quota_cores":                       quotaSet.Cores,
+			"quota_instances":                   quotaSet.Instances,
+			"quota_key_pairs":                   quotaSet.KeyPairs,
+			"quota_metadata_items":              quotaSet.MetadataItems,
+			"quota_ram":                         quotaSet.RAM,
+			"quota_server_groups":               quotaSet.ServerGroups,
+			"quota_server_group_members":        quotaSet.ServerGroupMembers,
+			"quota_fixed_ips":                   quotaSet.FixedIPs,
+			"quota_floating_ips":                quotaSet.FloatingIPs,
+			"quota_security_group_rules":        quotaSet.SecurityGroupRules,
+			"quota_security_groups":             quotaSet.SecurityGroups,
+			"quota_injected_file_content_bytes": quotaSet.InjectedFileContentBytes,
+			"quota_injected_file_path_bytes":    quotaSet.InjectedFilePathBytes,
+			"quota_injected_files":              quotaSet.InjectedFiles,
+		}
+		for name, detail := range quotas {
+			// Metrics Nova no longer reports at the negotiated microversion,
+			// and disabled ones, are not registered.
+			metric, ok := exporter.Metrics[name]
+			if !ok {
+				continue
+			}
+			collectNovaQuotaDetail(ch, metric.Metric, detail, p.Name, p.ID)
+		}
 	}
 	return nil
 }
@@ -334,7 +424,19 @@ func ListAZs(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- pro
 func ListComputeSecGroups(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
 	var allSecurityGroups []secgroups.SecurityGroup
 
-	allPagesSecurityGroups, err := secgroups.List(exporter.ClientV2).AllPages(ctx)
+	// Nova serves os-security-groups only up to microversion 2.35.
+	client := withMaxMicroversion(exporter.ClientV2, novaSecurityGroupsMaxMicroversion)
+
+	allPagesSecurityGroups, err := secgroups.List(client).AllPages(ctx)
+	if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+		// The proxy API is gone from this deployment. Report nothing rather
+		// than zero security groups.
+		novaSecurityGroupsMissing.Do(func() {
+			exporter.logger.Warn("Nova os-security-groups API not found, security_groups metric is not collected; use openstack_neutron_security_groups instead",
+				"exporter", exporter.Name, "microversion", client.Microversion)
+		})
+		return nil
+	}
 	if err != nil {
 		return err
 	}

@@ -328,6 +328,42 @@ OpenStack-Exporter is designed to handle both older and newer microversions grac
 
 This fallback mechanism ensures that OpenStack-Exporter works correctly even when interfacing with OpenStack environments using older microversions, without causing operational disruptions.
 
+#### Nova (compute) microversions
+
+The Nova exporter negotiates the highest compute microversion supported by both the cloud and
+the exporter, up to `2.100`. Set `OS_COMPUTE_API_VERSION` to pin a specific microversion
+instead; the exporter fails to start if the cloud does not support it. Earlier releases capped
+the negotiation at `2.87`, and `OS_COMPUTE_API_VERSION=2.87` keeps working.
+
+Some Nova APIs lost data in later microversions. The exporter does not report those removed
+fields as zero:
+
+Metrics | Change in Nova | Exporter behaviour
+--------|----------------|-------------------
+`current_workload`, `vcpus_available`, `vcpus_used`, `memory_available_bytes`, `memory_used_bytes`, `local_storage_available_bytes`, `local_storage_used_bytes`, `free_disk_bytes` | `2.88` removed the resource fields from `GET /os-hypervisors/detail` | The hypervisor request is always sent at `2.87` at most, which Nova still serves, so the metrics keep their values and meaning.
+`security_groups` | `2.36` removed `GET /os-security-groups` (404) | The request is sent at `2.35` at most. If Nova still answers 404, the metric is left out and one warning is logged; use `openstack_neutron_security_groups`.
+`quota_fixed_ips`, `quota_floating_ips`, `quota_security_groups`, `quota_security_group_rules` | `2.36` removed network quotas from `os-quota-sets` | Not collected at `2.36` or later. Use the neutron exporter `openstack_neutron_quota_*` metrics.
+`quota_injected_files`, `quota_injected_file_content_bytes`, `quota_injected_file_path_bytes` | `2.57` removed personality quotas from `os-quota-sets` | Not collected at `2.57` or later.
+
+The quota metrics in the last two rows were previously reported as `0` for every project at the
+default microversion `2.87`; they are now absent instead. Remove them from dashboards and alerts,
+or switch to the neutron quota metrics.
+
+Nova deprecated the hypervisor resource fields in favour of Placement. The Placement exporter
+already reports the equivalent per-host data, labelled with the same hostname, for operators who
+want to move off the legacy hypervisor view:
+
+Nova metric | Placement equivalent | Difference
+------------|----------------------|-----------
+`openstack_nova_vcpus_available` | `openstack_placement_resource_total{resourcetype="VCPU"}` (plus `PCPU` with `cpu_dedicated_set`) | Nova derives the value from the host CPU topology; Placement reports the schedulable inventory. Neither applies the allocation ratio; `openstack_placement_resource_allocation_ratio` gives it.
+`openstack_nova_vcpus_used` | `openstack_placement_resource_usage{resourcetype="VCPU"}` | Placement also counts allocations held for in-progress migrations.
+`openstack_nova_memory_available_bytes` | `openstack_placement_resource_total{resourcetype="MEMORY_MB"} * 1048576` |
+`openstack_nova_memory_used_bytes` | `(openstack_placement_resource_usage{resourcetype="MEMORY_MB"} + openstack_placement_resource_reserved{resourcetype="MEMORY_MB"}) * 1048576` | Nova includes reserved host memory in the used value; Placement reports it separately.
+`openstack_nova_local_storage_available_bytes` | `openstack_placement_resource_total{resourcetype="DISK_GB"} * 1073741824` | Hosts on shared storage report `DISK_GB` on a shared provider instead.
+`openstack_nova_local_storage_used_bytes` | `(openstack_placement_resource_usage{resourcetype="DISK_GB"} + openstack_placement_resource_reserved{resourcetype="DISK_GB"}) * 1073741824` | As for memory.
+`openstack_nova_free_disk_bytes` | Total minus used, as above | Nova computes the same difference; it is not the free space measured on the host.
+`openstack_nova_current_workload` | None | Placement has no equivalent.
+
 ## Metrics
 
 ### Slow metrics

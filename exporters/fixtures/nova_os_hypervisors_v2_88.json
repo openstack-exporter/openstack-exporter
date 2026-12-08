@@ -1,0 +1,19 @@
+{
+  "hypervisors": [
+    {
+      "id": "c48f6247-abe4-4a24-824e-ea39e108874f",
+      "hypervisor_hostname": "host1",
+      "state": "up",
+      "status": "enabled",
+      "hypervisor_type": "fake",
+      "hypervisor_version": 1000,
+      "host_ip": "1.1.1.1",
+      "service": {
+        "id": "7f1b2c1e-2f5a-4c36-9d1e-1c3c5b8f0a11",
+        "host": "host1",
+        "disabled_reason": null
+      },
+      "uptime": " 08:32:11 up 93 days, 18:25, 12 users,  load average: 0.20, 0.12, 0.14"
+    }
+  ]
+}

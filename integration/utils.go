@@ -66,15 +66,9 @@ func newEmptyNovaMetadataMapping() *utils.LabelMappingFlag {
 	}
 }
 
-// startOpenStackExporter starts an instance of the OpenStack exporter for
-// testing purposes. It returns a cleanup function that should be called
-// after the test is complete to shut down the exporter.
-//
-// enabledServices controls which OpenStack services' exporters are started.
-// For example: []string{"baremetal"} in the baremetal integration test.
-func startOpenStackExporter(enabledServices []string) (string, func(), error) {
-	metricsPath := "/metrics"
-	listenAddress := ":9180"
+// newOpenStackExporter builds the exporter for one service with the settings
+// the integration tests run it with.
+func newOpenStackExporter(service string, logger *slog.Logger) (*exporters.OpenStackExporter, error) {
 	prefix := "openstack"
 	endpointType := "public"
 	collectTime := false
@@ -87,13 +81,42 @@ func startOpenStackExporter(enabledServices []string) (string, func(), error) {
 	tenantID := ""
 	dnsConcurrentCount := 10
 
-	// Logger similar to main.go
-	promlogConfig := &promslog.Config{}
-	logger := promslog.New(promlogConfig)
-
 	// Use an empty, but non-nil nova metadata mapping so Nova exporter
 	// can safely dereference NovaMetadataMapping.
 	novaMetadataMapping := newEmptyNovaMetadataMapping()
+
+	return exporters.EnableExporter(
+		service,
+		prefix,
+		cloud,
+		disabledMetrics,
+		endpointType,
+		collectTime,
+		disableSlowMetrics,
+		disableDeprecatedMetrics,
+		disableCinderAgentUUID,
+		domainID,
+		tenantID,
+		novaMetadataMapping, // non-nil here
+		dnsConcurrentCount,
+		nil,
+		logger,
+	)
+}
+
+// startOpenStackExporter starts an instance of the OpenStack exporter for
+// testing purposes. It returns a cleanup function that should be called
+// after the test is complete to shut down the exporter.
+//
+// enabledServices controls which OpenStack services' exporters are started.
+// For example: []string{"baremetal"} in the baremetal integration test.
+func startOpenStackExporter(enabledServices []string) (string, func(), error) {
+	metricsPath := "/metrics"
+	listenAddress := ":9180"
+
+	// Logger similar to main.go
+	promlogConfig := &promslog.Config{}
+	logger := promslog.New(promlogConfig)
 
 	// Context to control exporter lifecycle
 	ctx, cancel := context.WithCancel(context.Background())
@@ -103,23 +126,7 @@ func startOpenStackExporter(enabledServices []string) (string, func(), error) {
 
 	enabledExporters := 0
 	for _, service := range enabledServices {
-		exp, err := exporters.EnableExporter(
-			service,
-			prefix,
-			cloud,
-			disabledMetrics,
-			endpointType,
-			collectTime,
-			disableSlowMetrics,
-			disableDeprecatedMetrics,
-			disableCinderAgentUUID,
-			domainID,
-			tenantID,
-			novaMetadataMapping, // non-nil here
-			dnsConcurrentCount,
-			nil,
-			logger,
-		)
+		exp, err := newOpenStackExporter(service, logger)
 		if err != nil {
 			slog.Error(
 				"enabling exporter for service failed",

@@ -27,7 +27,7 @@ RUN mkdir -p /out && \
 	GOOS=${GOOS} GOARCH=${GOARCH} CGO_ENABLED=${CGO_ENABLED} \
 	go build -trimpath -ldflags="-s -w" -o /out/openstack-exporter .
 
-FROM quay.io/prometheus/busybox:latest@sha256:7379672d53c28113469275f2eb48adffa19954f39f8ef20c1e2992278f658e6c
+FROM quay.io/prometheus/busybox:latest@sha256:5e2cf4fc4810c0a46d59bffb6daa8516d25aa5cea677103d0ad52bd81cb8651a
 
 ARG VERSION=1.0.0
 ARG BUILD_ID=0

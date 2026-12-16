@@ -2,6 +2,7 @@ package exporters
 
 import (
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -248,11 +249,38 @@ type PortBinding struct {
 	portsbinding.PortsBindingExt
 }
 
+// portListFields are the port attributes ListPorts reads. Asking neutron for
+// only these, instead of every attribute of every port, shrinks the response
+// of a large region from tens of MB to a few MB.
+var portListFields = []string{
+	"id",
+	"network_id",
+	"mac_address",
+	"device_owner",
+	"status",
+	"binding:vif_type",
+	"admin_state_up",
+	"fixed_ips",
+}
+
+// portFieldsOpts is a ports.ListOptsBuilder that adds a fields= filter for
+// portListFields to the port list request.
+type portFieldsOpts struct{}
+
+// ToPortListQuery formats the fields filter as a query string.
+func (portFieldsOpts) ToPortListQuery() (string, error) {
+	q := url.Values{}
+	for _, f := range portListFields {
+		q.Add("fields", f)
+	}
+	return "?" + q.Encode(), nil
+}
+
 // ListPorts generates metrics about ports inside the OpenStack cloud
 func ListPorts(exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
 	var allPorts []PortBinding
 
-	allPagesPorts, err := ports.List(exporter.Client, ports.ListOpts{}).AllPages()
+	allPagesPorts, err := ports.List(exporter.Client, portFieldsOpts{}).AllPages()
 	if err != nil {
 		return err
 	}

@@ -99,6 +99,16 @@ func (exporter *BaseOpenStackExporter) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (exporter *BaseOpenStackExporter) RunCollection(metric *PrometheusMetric, metricName string, ch chan<- prometheus.Metric, logger log.Logger) error {
+	// The expensive list-everything collectors can run less often than the
+	// rest. See SlowCollectInterval.
+	if SlowCollectInterval > 0 && isSlowCollected(exporter.Name, metricName) {
+		return exporter.runSlowCollection(metric, metricName, ch, logger)
+	}
+	return exporter.runCollection(metric, metricName, ch, logger)
+}
+
+// runCollection queries OpenStack for one metric and sends the result to ch.
+func (exporter *BaseOpenStackExporter) runCollection(metric *PrometheusMetric, metricName string, ch chan<- prometheus.Metric, logger log.Logger) error {
 	level.Info(logger).Log("msg", "Collecting metrics for exporter", "exporter", exporter.GetName(), "metrics", metricName)
 	now := time.Now()
 	err := metric.Fn(exporter, ch)

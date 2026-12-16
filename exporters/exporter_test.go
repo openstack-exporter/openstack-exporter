@@ -139,6 +139,9 @@ var fixtures map[string]string = map[string]string{
 const DEFAULT_UUID = "3649e0f6-de80-ab6e-4f1c-351042d2f7fe"
 
 func (suite *BaseOpenStackTestSuite) SetupTest() {
+	// The nova server store is package-level state; start every test empty.
+	resetServerStores()
+	resetSlowCollect()
 	httpmock.Activate()
 	suite.Prefix = "openstack"
 

@@ -42,6 +42,8 @@ var (
 	cacheEnable              = kingpin.Flag("cache", "Collect metrics in the background and serve every scrape from the last collection (legacy mode only)").Default("false").Bool()
 	cacheTTL                 = kingpin.Flag("cache-ttl", "TTL for cached metrics (eg. 10s, 11m, 1h). Cached metrics older than cache-ttl are not served").Default("300s").Duration()
 	cacheInterval            = kingpin.Flag("cache-interval", "How often the background collection runs when --cache is enabled (eg. 30s, 5m). Must be less than --cache-ttl").Default("150s").Duration()
+	slowCollectInterval      = kingpin.Flag("slow-collect-interval", "How often the two list-everything collectors, neutron-port (port, ports, ports_no_ips, ports_lb_not_active) and nova-total_vms (total_vms, server_status), query OpenStack (eg. 15m, 30m). In between, their last metrics are served again. All other metrics keep the normal collection interval. 0 collects them on every collection.").Default("0s").Duration()
+	novaServersFullResync    = kingpin.Flag("nova-servers-full-resync-interval", "How often the nova total_vms/server_status collector lists every server again. In between, only servers changed since the previous poll (changes-since) are listed. 0 lists every server on every collection.").Default("1h").Duration()
 )
 
 func main() {
@@ -71,6 +73,21 @@ func main() {
 	if *osClientConfig != DEFAULT_OS_CLIENT_CONFIG {
 		level.Debug(logger).Log("msg", "Setting Env var OS_CLIENT_CONFIG_FILE", "os_client_config_file", *osClientConfig)
 		os.Setenv("OS_CLIENT_CONFIG_FILE", *osClientConfig)
+	}
+
+	if *novaServersFullResync < 0 {
+		level.Error(logger).Log("err", "--nova-servers-full-resync-interval must not be negative")
+		os.Exit(-1)
+	}
+	exporters.ServersFullResyncInterval = *novaServersFullResync
+
+	if *slowCollectInterval < 0 {
+		level.Error(logger).Log("err", "--slow-collect-interval must not be negative")
+		os.Exit(-1)
+	}
+	exporters.SlowCollectInterval = *slowCollectInterval
+	if *slowCollectInterval > 0 {
+		level.Info(logger).Log("msg", "Slow collectors enabled", "collectors", "neutron-port, nova-total_vms", "interval", *slowCollectInterval)
 	}
 
 	if *cacheEnable {

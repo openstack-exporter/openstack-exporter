@@ -112,8 +112,10 @@ func (exporter *BaseOpenStackExporter) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (exporter *BaseOpenStackExporter) RunCollection(metric *PrometheusMetric, metricName string, ch chan<- prometheus.Metric, logger *slog.Logger) error {
-	ctx := context.TODO()
+	return exporter.runCollection(context.Background(), metric, metricName, ch)
+}
 
+func (exporter *BaseOpenStackExporter) runCollection(ctx context.Context, metric *PrometheusMetric, metricName string, ch chan<- prometheus.Metric) error {
 	exporter.logger.Info("Collecting metrics for exporter", "exporter", exporter.GetName(), "metrics", metricName)
 	now := time.Now()
 	err := metric.Fn(ctx, exporter, ch)
@@ -130,6 +132,10 @@ func (exporter *BaseOpenStackExporter) RunCollection(metric *PrometheusMetric, m
 }
 
 func (exporter *BaseOpenStackExporter) Collect(ch chan<- prometheus.Metric) {
+	exporter.collect(context.Background(), ch)
+}
+
+func (exporter *BaseOpenStackExporter) collect(ctx context.Context, ch chan<- prometheus.Metric) {
 	metricsCount := 0
 	var failures int32
 
@@ -147,7 +153,7 @@ func (exporter *BaseOpenStackExporter) Collect(ch chan<- prometheus.Metric) {
 		metric := metric
 
 		g.Go(func() error {
-			if err := exporter.RunCollection(metric, name, ch, exporter.logger); err != nil {
+			if err := exporter.runCollection(ctx, metric, name, ch); err != nil {
 				exporter.logger.Error(
 					"Failed to collect metric for exporter",
 					"exporter", exporter.Name,

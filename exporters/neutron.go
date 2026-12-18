@@ -8,8 +8,10 @@ import (
 	"math"
 	"math/big"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"go4.org/netipx"
 
@@ -87,6 +89,22 @@ func mapVpnConnectionStatus(current string) int {
 // NeutronExporter : extends BaseOpenStackExporter
 type NeutronExporter struct {
 	BaseOpenStackExporter
+}
+
+type neutronAgentsKey struct{}
+
+// Collect shares the agent list only within this scrape. Concurrent scrapes
+// of the same exporter must not share results or errors.
+func (e *NeutronExporter) Collect(ch chan<- prometheus.Metric) {
+	ctx := context.Background()
+	if e.Metrics["agent_state"] != nil && e.Metrics["routers"] != nil {
+		load := sync.OnceValues(func() ([]agents.Agent, error) {
+			return listNeutronAgents(ctx, &e.BaseOpenStackExporter, agents.ListOpts{})
+		})
+		e.collect(context.WithValue(ctx, neutronAgentsKey{}, load), ch)
+		return
+	}
+	e.collect(ctx, ch)
 }
 
 var (
@@ -191,16 +209,24 @@ func ListFloatingIps(ctx context.Context, exporter *BaseOpenStackExporter, ch ch
 	return nil
 }
 
+func listNeutronAgents(ctx context.Context, exporter *BaseOpenStackExporter, opts agents.ListOpts) ([]agents.Agent, error) {
+	pages, err := agents.List(exporter.ClientV2, opts).AllPages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return agents.ExtractAgents(pages)
+}
+
+func agentsForScrape(ctx context.Context, exporter *BaseOpenStackExporter, fallback agents.ListOpts) ([]agents.Agent, error) {
+	if load, ok := ctx.Value(neutronAgentsKey{}).(func() ([]agents.Agent, error)); ok {
+		return load()
+	}
+	return listNeutronAgents(ctx, exporter, fallback)
+}
+
 // ListAgentStates : list agent state per node
 func ListAgentStates(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
-	var allAgents []agents.Agent
-
-	allPagesAgents, err := agents.List(exporter.ClientV2, agents.ListOpts{}).AllPages(ctx)
-	if err != nil {
-		return err
-	}
-
-	allAgents, err = agents.ExtractAgents(allPagesAgents)
+	allAgents, err := agentsForScrape(ctx, exporter, agents.ListOpts{})
 	if err != nil {
 		return err
 	}
@@ -578,8 +604,6 @@ func ListVpnSiteConnections(ctx context.Context, exporter *BaseOpenStackExporter
 // ListRouters : count total number of instantiated Routers and those that are not in ACTIVE state
 func ListRouters(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
 	var allRouters []routers.Router
-	// We need to know if neutron has ovn backend
-	var ovnBackendEnabled = false
 
 	allPagesRouters, err := routers.List(exporter.ClientV2, routers.ListOpts{}).AllPages(ctx)
 	if err != nil {
@@ -591,21 +615,15 @@ func ListRouters(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<-
 		return err
 	}
 
-	// Requesting Neutron network-agents with binary='ovn-controller'
-	ovnAgentsPages, err := agents.List(exporter.ClientV2, agents.ListOpts{Binary: "ovn-controller"}).AllPages(ctx)
+	// When agent_state is disabled, keep the narrower server-side lookup.
+	const ovnController = "ovn-controller"
+	allAgents, err := agentsForScrape(ctx, exporter, agents.ListOpts{Binary: ovnController})
 	if err != nil {
 		return err
 	}
-
-	ovnAgents, err := agents.ExtractAgents(ovnAgentsPages)
-	if err != nil {
-		return err
-	}
-
-	// If we have received data, then OVN is neutron network backend.
-	if len(ovnAgents) > 0 {
-		ovnBackendEnabled = true
-	}
+	ovnBackendEnabled := slices.ContainsFunc(allAgents, func(agent agents.Agent) bool {
+		return agent.Binary == ovnController
+	})
 
 	failedRouters := 0
 	for _, router := range allRouters {

@@ -1,10 +1,18 @@
 package exporters
 
 import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
 	"strings"
+	"testing"
 
+	"github.com/gophercloud/gophercloud/v2"
+	"github.com/jarcoal/httpmock"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type NeutronTestSuite struct {
@@ -377,4 +385,119 @@ openstack_neutron_vpn_siteconnections 1
 func (suite *NeutronTestSuite) TestNeutronExporter() {
 	err := testutil.CollectAndCompare(*suite.Exporter, strings.NewReader(neutronExpectedUp))
 	assert.NoError(suite.T(), err)
+
+	// Router collection can detect OVN from the agents already fetched for agent_state.
+	calls := httpmock.GetCallCountInfo()
+	agents := "GET " + suite.MakeURL("/neutron/v2.0/agents", "")
+	assert.Equal(suite.T(), 1, calls[agents])
+	assert.Zero(suite.T(), calls[agents+"?binary=ovn-controller"])
+}
+
+const (
+	neutronURL = "http://neutron.test/v2.0/"
+	agentURL   = neutronURL + "agents"
+	ovnURL     = agentURL + "?binary=ovn-controller"
+)
+
+// Keep the two collectors under test and give each test its own transport.
+func neutronAgentRegistry(t *testing.T, disabled ...string) (*prometheus.Registry, *httpmock.MockTransport) {
+	t.Helper()
+	transport := httpmock.NewMockTransport()
+	transport.RegisterResponder("GET", neutronURL+"routers", httpmock.NewJsonResponderOrPanic(200,
+		json.RawMessage(`{"routers":[{"id":"r1","status":"ACTIVE"}]}`)))
+	transport.RegisterNoResponder(func(req *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected request: %s", req.URL)
+		return httpmock.NewStringResponse(404, ""), nil
+	})
+	for _, m := range defaultNeutronMetrics {
+		if m.Fn != nil && m.Name != "routers" && m.Name != "agent_state" {
+			disabled = append(disabled, "neutron-"+m.Name)
+		}
+	}
+	e, err := NewNeutronExporter(&ExporterConfig{
+		Prefix:          "openstack",
+		DisabledMetrics: disabled,
+		ClientV2: &gophercloud.ServiceClient{
+			ProviderClient: &gophercloud.ProviderClient{HTTPClient: http.Client{Transport: transport}},
+			Endpoint:       neutronURL,
+		},
+	}, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(e)
+	return reg, transport
+}
+
+func TestNeutronAgentRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		disabled              []string
+		full, filtered, count int
+	}{
+		{"both", nil, 1, 0, 2},
+		{"only agents", []string{"neutron-routers"}, 1, 0, 1},
+		{"only routers", []string{"neutron-agent_state"}, 0, 1, 1},
+		{"neither", []string{"neutron-agent_state", "neutron-routers"}, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, transport := neutronAgentRegistry(t, tc.disabled...)
+			// Even a down controller identifies OVN. No L3 agent requests are expected.
+			agents := json.RawMessage(`{"agents":[{"id":"a1","binary":"ovn-controller","alive":false}]}`)
+			for _, url := range []string{agentURL, ovnURL} {
+				transport.RegisterResponder("GET", url, httpmock.NewJsonResponderOrPanic(200, agents))
+			}
+			n, err := testutil.GatherAndCount(reg, "openstack_neutron_agent_state", "openstack_neutron_router")
+			require.NoError(t, err)
+			assert.Equal(t, tc.count, n)
+			calls := transport.GetCallCountInfo()
+			assert.Equal(t, tc.full, calls["GET "+agentURL])
+			assert.Equal(t, tc.filtered, calls["GET "+ovnURL])
+		})
+	}
+}
+
+func TestNeutronAgentsRetryNextScrape(t *testing.T) {
+	reg, transport := neutronAgentRegistry(t)
+	transport.RegisterResponder("GET", agentURL, httpmock.NewStringResponder(500, "error"))
+	n, err := testutil.GatherAndCount(reg, "openstack_neutron_agent_state", "openstack_neutron_router")
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, 1, transport.GetCallCountInfo()["GET "+agentURL])
+
+	// In the next scrape the OVN controller appears only on the second page.
+	next := agentURL + "?marker=a1"
+	transport.RegisterResponder("GET", agentURL, httpmock.NewJsonResponderOrPanic(200,
+		json.RawMessage(`{"agents":[{"id":"a1"}],"agents_links":[{"rel":"next","href":"`+next+`"}]}`)))
+	transport.RegisterResponder("GET", next, httpmock.NewJsonResponderOrPanic(200,
+		json.RawMessage(`{"agents":[{"id":"a2","binary":"ovn-controller"}]}`)))
+	n, err = testutil.GatherAndCount(reg, "openstack_neutron_agent_state", "openstack_neutron_router")
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+	calls := transport.GetCallCountInfo()
+	assert.Equal(t, 1, calls["GET "+agentURL])
+	assert.Equal(t, 1, calls["GET "+next])
+}
+
+func TestNeutronConcurrentAgentScrapes(t *testing.T) {
+	reg, transport := neutronAgentRegistry(t)
+	transport.RegisterResponder("GET", agentURL, httpmock.ResponderFromMultipleResponses([]*http.Response{
+		httpmock.NewJsonResponseOrPanic(200, json.RawMessage(`{"agents":[{"id":"a1","binary":"ovn-controller","alive":true}]}`)),
+		httpmock.NewJsonResponseOrPanic(200, json.RawMessage(`{"agents":[{"id":"a1","binary":"ovn-controller","alive":false}]}`)),
+	}))
+	results := make(chan float64, 2)
+	for range 2 {
+		go func() {
+			families, err := reg.Gather()
+			assert.NoError(t, err)
+			for _, f := range families {
+				if f.GetName() == "openstack_neutron_agent_state" {
+					results <- f.Metric[0].GetGauge().GetValue()
+					return
+				}
+			}
+			results <- -1
+		}()
+	}
+	assert.ElementsMatch(t, []float64{0, 1}, []float64{<-results, <-results})
+	assert.Equal(t, 2, transport.GetCallCountInfo()["GET "+agentURL])
 }

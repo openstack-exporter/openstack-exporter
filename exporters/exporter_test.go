@@ -36,7 +36,8 @@ func (suite *BaseOpenStackTestSuite) SetResponseFromFixture(method string, statu
 		StatusCode: statusCode,
 	}
 
-	responder := httpmock.ResponderFromResponse(response).Times(2)
+	// Keep the two-call limit without racing on the counter in Responder.Times.
+	responder := httpmock.ResponderFromMultipleResponses([]*http.Response{response, response})
 	httpmock.RegisterResponder(method, url, responder)
 }
 

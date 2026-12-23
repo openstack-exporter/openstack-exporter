@@ -243,7 +243,11 @@ func NewExporter(name, prefix, cloud string, disabledMetrics []string, endpointT
 		}
 	}
 
-	clientV2, err := NewServiceClientV2(name, &optsv2, transport, endpointType)
+	provider, cloudConfig, endpointOpts, err := newAuthenticatedProviderClient(&optsv2, transport, endpointType)
+	if err != nil {
+		return nil, err
+	}
+	clientV2, err := serviceClientForProvider(name, provider, cloudConfig, endpointOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -252,13 +256,9 @@ func NewExporter(name, prefix, cloud string, disabledMetrics []string, endpointT
 		uuidGenFunc = uuid.GenerateUUID
 	}
 
-	region := config.RegionName
-	if region == "" {
-		region = os.Getenv("OS_REGION_NAME")
-	}
 	exporterConfig := ExporterConfig{
 		ClientV2:                 clientV2,
-		EndpointOpts:             gophercloudv2.EndpointOpts{Region: region, Availability: GetEndpointTypeV2(endpointType)},
+		EndpointOpts:             endpointOpts,
 		ServiceName:              name,
 		Prefix:                   prefix,
 		DisabledMetrics:          disabledMetrics,

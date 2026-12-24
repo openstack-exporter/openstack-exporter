@@ -496,6 +496,7 @@ openstack_neutron_subnets| region="RegionOne"                                   
 openstack_neutron_up| region="RegionOne"                                                                                                                                                                                                                                                                                                             |1.0 (float)| Service status (1=up, 0=down)
 openstack_nova_agent_state| hostname="compute-01",region="RegionOne",id="288",service="nova-compute",adminState="enabled",zone="nova"                                                                                                                                                                                                           |1.0 or 0 (bool)| Agent state (1=up, 0=down)
 openstack_nova_availability_zones| region="RegionOne"                                                                                                                                                                                                                                                                                                    |4.0 (float)| Total number of availability zones
+openstack_nova_hypervisor_info| hostname="node1",service_host="compute-01",id="550e8400-e29b-41d4-a716-446655440000" | 1 (float)| Hypervisor and compute service host
 openstack_nova_current_workload| aggregates="",availability_zone="",hostname="host1"                                                                                                                                                                                                                                                                    |0.0 (float)| Current workload
 openstack_nova_flavors| region="RegionOne"                                                                                                                                                                                                                                                                                                    |4.0 (float)| Total number of flavors
 openstack_nova_flavor| disk="disk",id="id",is_public="is_public",name="name",ram="ram",vcpus="vcpus"                                                                                                                                                                                                                                                     |1.0 (float)| Flavor information
@@ -538,6 +539,7 @@ openstack_object_store_up| region="RegionOne"                                   
 openstack_placement_resource_allocation_ratio| hostname="compute-01",resourcetype="DISK_GB\|PCPU\|VCPU\|..."                                                                                                                                                                                                                                                           |1.2 (float)| Resource allocation ratio
 openstack_placement_resource_generation| hostname="compute-01",resourcetype="DISK_GB\|PCPU\|VCPU\|..."                                                                                                                                                                                                                                                           |20 (float)| Placement resource provider generation for this resource type
 openstack_placement_resource_reserved| hostname="compute-01",resourcetype="DISK_GB\|PCPU\|VCPU\|..."                                                                                                                                                                                                                                                           |8 (float)| Reserved resources
+openstack_placement_resource_provider_info| hostname="gpu1",uuid="660e8400-e29b-41d4-a716-446655440000",root_provider_name="node1",root_provider_uuid="550e8400-e29b-41d4-a716-446655440000" | 1 (float)| Resource provider and its tree root
 openstack_placement_resource_total| hostname="compute-01",resourcetype="DISK_GB\|PCPU\|VCPU\|..."                                                                                                                                                                                                                                                           |80 (float)| Total resources
 openstack_placement_resource_usage| hostname="compute-01",resourcetype="DISK_GB\|PCPU\|VCPU\|..."                                                                                                                                                                                                                                                           |40 (float)| Used resources
 openstack_placement_up| region="RegionOne"                                                                                                                                                                                                                                                                                                            |1.0 (float)| Service status (1=up, 0=down)
@@ -604,35 +606,48 @@ Index | Status
 
 ## Availability zones for Nova and Placement
 
-The [example recording rules](examples/zones.rules.yml) use existing API responses
-to associate resources with zones. Enable both compute and placement on the same
-scrape target. Adjust the matching labels if your targets use different cloud or
-region identifiers.
+The [optional recording rules](examples/zones.rules.yml) associate resources with
+Nova compute zones without requiring Placement to query Nova. They leave the
+original series and the aggregate-based `availability_zone` label unchanged.
 
-* `openstack_nova_hypervisor_info` maps the compute service host (`hostname`)
-  to `hypervisor_hostname`. The service's `agent_state` supplies the zone,
-  including the default zone for hosts outside an availability zone aggregate.
-* `openstack_placement_resource_provider_info` maps the provider name (`hostname`)
-  to the root provider name (`hypervisor_hostname`). This assumes Nova names
-  the root after the hypervisor. Without hierarchy data each provider maps to itself.
+- Nova's `hypervisor_info.hostname` is the hypervisor name. The rules match
+  `service_host` to the compute agent's `hostname` to find its zone, including
+  the default zone. Both `service` and Kubernetes' `exported_service` work.
+- Placement's `resource_provider_info.hostname` is the provider name.
+  The rules match `root_provider_uuid` to Nova's hypervisor `id` (UUID from
+  compute API 2.53). On older Nova deployments with numeric IDs, use
+  `root_provider_name` and the hypervisor `hostname` only if names match uniquely.
+- The provider list requests Placement 1.14 for nested providers. A 406 response
+  to this automatic request triggers a retry at the server default. A configured
+  client version or `OS_PLACEMENT_API_VERSION` overrides automatic selection.
+  Without hierarchy fields, each provider is treated as its own root.
 
-After loading the rules, query capacity by zone with:
+Enable compute and placement on the same target. Keep `nova-current_workload`,
+`nova-agent_state`, `placement-resource_total` and both info metrics enabled.
+The credentials need access to Nova services, hypervisors and aggregates and
+the Placement provider list. If Nova data is missing or zones conflict, the
+affected providers have no zone mapping. Shared storage may span several zones.
+
+For multi-cloud probes, set target labels that identify each cloud and region.
+The examples match on `cluster, job, instance, cloud, region`. For separate
+scrape jobs, replace this list consistently with shared labels that uniquely
+identify the deployment, cloud and region. Cached data can delay zone updates.
+
+After loading the rules, this query keeps unmatched capacity in a group without
+a `zone` label, including during Nova outages.
 
 ```promql
 sum by (zone, resourcetype) (
   openstack_placement_resource_total
-  * on (job, instance, cloud, region, hostname) group_left(zone)
-    openstack:provider_zone:info
+  * on (cluster, job, instance, cloud, region, hostname) group_left(zone) openstack:provider_zone:info
+  or on (cluster, job, instance, cloud, region, hostname) openstack_placement_resource_total
 )
 ```
 
-Unmatched providers are omitted from this query. The original Placement series
-remain available with unchanged labels even when Nova is unavailable.
-For hypervisor metrics, join on the hypervisor name (their `hostname` label)
-using `label_replace(openstack:hypervisor_zone:info, "hostname", "$1", "hypervisor_hostname", "(.+)")`.
 For VM metrics use the existing `availability_zone` on `server_status` and
-`running_vms`. The `openstack:server_local_gb:by_zone` rule uses that label
-for instances still present in the server list.
+`running_vms`. The disk rule aggregates `server_local_gb` by tenant and zone.
+Usage without a unique status, including deleted instances, contributes to
+the tenant total without a zone. Disabling slow metrics removes the usage input.
 
 Run `promtool test rules examples/zones.test.yml` to check the examples.
 

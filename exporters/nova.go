@@ -77,7 +77,7 @@ var defaultNovaMetrics = []Metric{
 	{Name: "total_vms", Fn: ListAllServers},
 	{Name: "agent_state", Labels: []string{"id", "hostname", "service", "adminState", "zone", "disabledReason"}, Fn: ListNovaAgentState},
 	{Name: "running_vms", Labels: defaultNovaRunningVMLabels},
-	{Name: "hypervisor_info", Labels: []string{"hypervisor_hostname", "hostname"}},
+	{Name: "hypervisor_info", Labels: []string{"hostname", "service_host", "id"}},
 	{Name: "current_workload", Labels: defaultNovaHypervisorLabels, Fn: ListHypervisors},
 	{Name: "vcpus_available", Labels: defaultNovaHypervisorLabels},
 	{Name: "vcpus_used", Labels: defaultNovaHypervisorLabels},
@@ -213,9 +213,10 @@ func ListHypervisors(ctx context.Context, exporter *BaseOpenStackExporter, ch ch
 		}
 	}
 
+	info := exporter.Metrics["hypervisor_info"]
 	for _, hypervisor := range allHypervisors {
-		if metric := exporter.Metrics["hypervisor_info"]; metric != nil {
-			ch <- prometheus.MustNewConstMetric(metric.Metric, prometheus.GaugeValue, 1, hypervisor.HypervisorHostname, hypervisor.Service.Host)
+		if info != nil && hypervisor.HypervisorHostname != "" && hypervisor.Service.Host != "" && hypervisor.ID != "" {
+			ch <- prometheus.MustNewConstMetric(info.Metric, prometheus.GaugeValue, 1, hypervisor.HypervisorHostname, hypervisor.Service.Host, hypervisor.ID)
 		}
 		availabilityZone := ""
 		if val, ok := hostToAzMap[hypervisor.Service.Host]; ok {

@@ -610,14 +610,14 @@ The [optional recording rules](examples/zones.rules.yml) associate resources wit
 Nova compute zones without requiring Placement to query Nova. They leave the
 original series and the aggregate-based `availability_zone` label unchanged.
 
-- Nova's `hypervisor_info.hostname` is the hypervisor name. The rules match
+* Nova's `hypervisor_info.hostname` is the hypervisor name. The rules match
   `service_host` to the compute agent's `hostname` to find its zone, including
   the default zone. Both `service` and Kubernetes' `exported_service` work.
-- Placement's `resource_provider_info.hostname` is the provider name.
+* Placement's `resource_provider_info.hostname` is the provider name.
   The rules match `root_provider_uuid` to Nova's hypervisor `id` (UUID from
   compute API 2.53). On older Nova deployments with numeric IDs, use
   `root_provider_name` and the hypervisor `hostname` only if names match uniquely.
-- The provider list requests Placement 1.14 for nested providers. A 406 response
+* The provider list requests Placement 1.14 for nested providers. A 406 response
   to this automatic request triggers a retry at the server default. A configured
   client version or `OS_PLACEMENT_API_VERSION` overrides automatic selection.
   Without hierarchy fields, each provider is treated as its own root.

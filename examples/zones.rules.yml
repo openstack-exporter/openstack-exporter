@@ -1,0 +1,48 @@
+groups:
+  - name: openstack-zones
+    rules:
+      # ServiceMonitor can rename the exporter's service label to exported_service.
+      # A down service (value 0) still has a zone. Collapse repeated observations.
+      - record: openstack:compute_zone:info
+        expr: |
+          group by (cluster, job, instance, cloud, region, service_host, zone) (
+            label_replace(
+              openstack_nova_agent_state{service="nova-compute", exported_service="", zone!="", hostname!=""}
+              or openstack_nova_agent_state{exported_service="nova-compute", zone!="", hostname!=""},
+              "service_host", "$1", "hostname", "(.+)"
+            )
+          )
+      # Skip ambiguous keys instead of choosing a zone or failing the whole join.
+      - record: openstack:hypervisor_zone:info
+        expr: |
+          openstack_nova_hypervisor_info
+          * on (cluster, job, instance, cloud, region, service_host) group_left(zone) (
+            openstack:compute_zone:info
+            and on (cluster, job, instance, cloud, region, service_host)
+              (count by (cluster, job, instance, cloud, region, service_host) (openstack:compute_zone:info) == 1)
+          )
+      # Nova 2.53+ identifies hypervisors by UUID. Provider names can differ.
+      - record: openstack:provider_zone:info
+        expr: |
+          group by (cluster, job, instance, cloud, region, hostname, zone) (
+            openstack_placement_resource_provider_info
+            * on (cluster, job, instance, cloud, region, root_provider_uuid) group_left(zone)
+              label_replace(
+                openstack:hypervisor_zone:info
+                and on (cluster, job, instance, cloud, region, id)
+                  (count by (cluster, job, instance, cloud, region, id) (openstack:hypervisor_zone:info) == 1),
+                "root_provider_uuid", "$1", "id", "(.+)"
+              )
+          )
+      # Keep only tenant totals. Missing or ambiguous VM status stays unassigned.
+      - record: openstack:server_local_gb:by_zone
+        expr: |
+          sum by (cluster, job, instance, cloud, region, tenant_id, availability_zone) (
+            openstack_nova_server_local_gb
+            * on (cluster, job, instance, cloud, region, tenant_id, id) group_left(availability_zone) (
+              (openstack_nova_server_status{availability_zone!=""} * 0 + 1)
+              and on (cluster, job, instance, cloud, region, tenant_id, id)
+                (count by (cluster, job, instance, cloud, region, tenant_id, id) (openstack_nova_server_status) == 1)
+            )
+            or on (cluster, job, instance, cloud, region, tenant_id, id) openstack_nova_server_local_gb
+          )

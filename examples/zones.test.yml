@@ -1,0 +1,80 @@
+rule_files:
+  - zones.rules.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'openstack_nova_agent_state{hostname="compute", service="nova-compute", zone="nova"}'
+        values: '0 stale'
+      - series: 'openstack_nova_agent_state{hostname="compute", service="nova-scheduler", zone="internal"}'
+        values: '1 1'
+      - series: 'openstack_nova_hypervisor_info{service_host="compute", hostname="node", id="root"}'
+        values: '1 1'
+      - series: 'openstack_placement_resource_provider_info{hostname="gpu", root_provider_name="renamed", root_provider_uuid="root", uuid="child"}'
+        values: '1 1'
+      - series: 'openstack_placement_resource_total{hostname="gpu", resourcetype="VGPU"}'
+        values: '4 4'
+      - series: 'openstack_placement_resource_total{hostname="storage", resourcetype="DISK_GB"}'
+        values: '50 50'
+      - series: 'openstack_nova_server_status{tenant_id="t", id="vm", availability_zone="nova"}'
+        values: '0 0'
+      - series: 'openstack_nova_server_local_gb{tenant_id="t", id="vm"}'
+        values: '10 10'
+      - series: 'openstack_nova_server_local_gb{tenant_id="t", id="deleted"}'
+        values: '20 20'
+      - series: 'openstack_nova_agent_state{hostname="ambiguous", service="nova-compute", zone="a"}'
+        values: '1 1'
+      - series: 'openstack_nova_agent_state{hostname="ambiguous", service="nova-compute", zone="b"}'
+        values: '1 1'
+      - series: 'openstack_nova_hypervisor_info{service_host="ambiguous", hostname="bad", id="other"}'
+        values: '1 1'
+    promql_expr_test:
+      - expr: |
+          sum by (zone, resourcetype) (
+            openstack_placement_resource_total
+            * on (cluster, job, instance, cloud, region, hostname) group_left(zone) openstack:provider_zone:info
+            or on (cluster, job, instance, cloud, region, hostname) openstack_placement_resource_total
+          )
+        eval_time: 0m
+        exp_samples:
+          - labels: '{resourcetype="VGPU", zone="nova"}'
+            value: 4
+          - labels: '{resourcetype="DISK_GB"}'
+            value: 50
+      - expr: openstack:hypervisor_zone:info{hostname="bad"}
+        eval_time: 0m
+        exp_samples: []
+      - expr: openstack:provider_zone:info
+        eval_time: 1m
+        exp_samples: []
+      - expr: openstack_placement_resource_total{hostname="gpu"}
+        eval_time: 1m
+        exp_samples:
+          - labels: 'openstack_placement_resource_total{hostname="gpu", resourcetype="VGPU"}'
+            value: 4
+      - expr: openstack:server_local_gb:by_zone
+        eval_time: 1m
+        exp_samples:
+          - labels: 'openstack:server_local_gb:by_zone{tenant_id="t", availability_zone="nova"}'
+            value: 10
+          - labels: 'openstack:server_local_gb:by_zone{tenant_id="t"}'
+            value: 20
+  - input_series:
+      - series: 'openstack_nova_agent_state{job="os", instance="probe", cloud="a", region="r", hostname="ironic", service="exporter", exported_service="nova-compute", zone="az1"}'
+        values: '1'
+      - series: 'openstack_nova_agent_state{job="os", instance="probe", cloud="b", region="r", hostname="ironic", service="nova-compute", zone="az2"}'
+        values: '1'
+      - series: 'openstack_nova_hypervisor_info{job="os", instance="probe", cloud="a", region="r", service_host="ironic", hostname="node1", id="one"}'
+        values: '1'
+      - series: 'openstack_nova_hypervisor_info{job="os", instance="probe", cloud="a", region="r", service_host="ironic", hostname="node2", id="two"}'
+        values: '1'
+      - series: 'openstack_nova_hypervisor_info{job="os", instance="probe", cloud="b", region="r", service_host="ironic", hostname="node1", id="one"}'
+        values: '1'
+    promql_expr_test:
+      - expr: count by (cloud, zone) (openstack:hypervisor_zone:info)
+        eval_time: 0m
+        exp_samples:
+          - labels: '{cloud="a", zone="az1"}'
+            value: 2
+          - labels: '{cloud="b", zone="az2"}'
+            value: 1

@@ -21,6 +21,9 @@ openstack_nova_agent_state{adminState="enabled",disabledReason="",hostname="host
 # HELP openstack_nova_availability_zones availability_zones
 # TYPE openstack_nova_availability_zones gauge
 openstack_nova_availability_zones 1
+# HELP openstack_nova_hypervisor_info hypervisor_info
+# TYPE openstack_nova_hypervisor_info gauge
+openstack_nova_hypervisor_info{hostname="host1",id="2",service_host="host2"} 1
 # HELP openstack_nova_current_workload current_workload
 # TYPE openstack_nova_current_workload gauge
 openstack_nova_current_workload{aggregates="",availability_zone="",hostname="host1"} 0

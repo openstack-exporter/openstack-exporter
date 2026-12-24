@@ -1,0 +1,25 @@
+groups:
+  - name: openstack-zones
+    rules:
+      # agent_state can be zero for a down compute service. Its zone still applies.
+      - record: openstack:hypervisor_zone:info
+        expr: |
+          group by (job, instance, cloud, region, hypervisor_hostname, zone) (
+            openstack_nova_hypervisor_info
+            * on (job, instance, cloud, region, hostname) group_left(zone)
+              group by (job, instance, cloud, region, hostname, zone) (
+                openstack_nova_agent_state{service="nova-compute", zone!=""}
+              )
+          )
+      - record: openstack:provider_zone:info
+        expr: |
+          openstack_placement_resource_provider_info
+          * on (job, instance, cloud, region, hypervisor_hostname) group_left(zone)
+            openstack:hypervisor_zone:info
+      - record: openstack:server_local_gb:by_zone
+        expr: |
+          openstack_nova_server_local_gb
+          * on (job, instance, cloud, region, tenant_id, id) group_left(availability_zone)
+            group by (job, instance, cloud, region, tenant_id, id, availability_zone) (
+              openstack_nova_server_status{availability_zone!=""}
+            )

@@ -3,9 +3,7 @@ package exporters
 import (
 	"context"
 	"log/slog"
-	"net/http"
 
-	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack/placement/v1/resourceproviders"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -14,10 +12,11 @@ type PlacementExporter struct {
 	BaseOpenStackExporter
 }
 
-var placementResourceLabels = []string{"hostname", "resourcetype", "zone"}
-var placementAllocationLabels = []string{"hostname", "uuid", "resourcetype", "zone"}
+var placementResourceLabels = []string{"hostname", "resourcetype"}
+var placementAllocationLabels = []string{"hostname", "uuid", "resourcetype"}
 
 var defaultPlacementMetrics = []Metric{
+	{Name: "resource_provider_info", Labels: []string{"hostname", "hypervisor_hostname"}},
 	{Name: "resource_total", Fn: ListPlacementResourceProviders, Labels: placementResourceLabels},
 	{Name: "resource_allocation_ratio", Labels: placementResourceLabels},
 	{Name: "resource_generation", Labels: placementResourceLabels},
@@ -48,17 +47,7 @@ func NewPlacementExporter(config *ExporterConfig, logger *slog.Logger) (*Placeme
 func ListPlacementResourceProviders(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
 	var allResourceProviders []resourceproviders.ResourceProvider
 
-	// Provider trees (including GPU and PCI devices) are exposed from 1.14.
-	// Use a copy so other requests keep their configured microversion.
-	client := *exporter.ClientV2
-	if client.Microversion == "" {
-		client.Microversion = "1.14"
-	}
-	allPagesResourceProviders, err := resourceproviders.List(&client, resourceproviders.ListOpts{}).AllPages(ctx)
-	if err != nil && exporter.ClientV2.Microversion == "" && gophercloud.ResponseCodeIs(err, http.StatusNotAcceptable) {
-		// Older Placement APIs still expose root compute providers by name.
-		allPagesResourceProviders, err = resourceproviders.List(exporter.ClientV2, resourceproviders.ListOpts{}).AllPages(ctx)
-	}
+	allPagesResourceProviders, err := resourceproviders.List(exporter.ClientV2, resourceproviders.ListOpts{}).AllPages(ctx)
 	if err != nil {
 		return err
 	}
@@ -67,24 +56,20 @@ func ListPlacementResourceProviders(ctx context.Context, exporter *BaseOpenStack
 		return err
 	}
 
-	zones := computeResourceZones(ctx, exporter)
-	providersByID := make(map[string]resourceproviders.ResourceProvider, len(allResourceProviders))
-	for _, provider := range allResourceProviders {
-		providersByID[provider.UUID] = provider
+	if metric := exporter.Metrics["resource_provider_info"]; metric != nil {
+		emitProviderInfo(metric.Metric, allResourceProviders, ch)
 	}
-
 	for _, resourceprovider := range allResourceProviders {
-		zone := placementResourceZone(resourceprovider, providersByID, zones)
 		inventoryResult, err := resourceproviders.GetInventories(ctx, exporter.ClientV2, resourceprovider.UUID).Extract()
 		if err != nil {
 			return err
 		}
 
 		for k, v := range inventoryResult.Inventories {
-			emitPlacementResourceMetric(exporter, ch, "resource_total", float64(v.Total), resourceprovider.Name, k, zone)
-			emitPlacementResourceMetric(exporter, ch, "resource_allocation_ratio", float64(v.AllocationRatio), resourceprovider.Name, k, zone)
-			emitPlacementResourceMetric(exporter, ch, "resource_generation", float64(inventoryResult.ResourceProviderGeneration), resourceprovider.Name, k, zone)
-			emitPlacementResourceMetric(exporter, ch, "resource_reserved", float64(v.Reserved), resourceprovider.Name, k, zone)
+			emitPlacementResourceMetric(exporter, ch, "resource_total", float64(v.Total), resourceprovider.Name, k)
+			emitPlacementResourceMetric(exporter, ch, "resource_allocation_ratio", float64(v.AllocationRatio), resourceprovider.Name, k)
+			emitPlacementResourceMetric(exporter, ch, "resource_generation", float64(inventoryResult.ResourceProviderGeneration), resourceprovider.Name, k)
+			emitPlacementResourceMetric(exporter, ch, "resource_reserved", float64(v.Reserved), resourceprovider.Name, k)
 		}
 
 		usagesResult, err := resourceproviders.GetUsages(ctx, exporter.ClientV2, resourceprovider.UUID).Extract()
@@ -93,7 +78,7 @@ func ListPlacementResourceProviders(ctx context.Context, exporter *BaseOpenStack
 		}
 
 		for k, v := range usagesResult.Usages {
-			emitPlacementResourceMetric(exporter, ch, "resource_usage", float64(v), resourceprovider.Name, k, zone)
+			emitPlacementResourceMetric(exporter, ch, "resource_usage", float64(v), resourceprovider.Name, k)
 		}
 
 		if _, ok := exporter.Metrics["resource_provider_allocations"]; ok {
@@ -111,7 +96,6 @@ func ListPlacementResourceProviders(ctx context.Context, exporter *BaseOpenStack
 						resourceprovider.Name,
 						consumerID,
 						resourceClass,
-						zone,
 					)
 				}
 			}
@@ -129,7 +113,6 @@ func emitPlacementResourceMetric(
 	value float64,
 	hostname string,
 	resourceType string,
-	zone string,
 ) {
 	ch <- prometheus.MustNewConstMetric(
 		exporter.Metrics[metricName].Metric,
@@ -137,32 +120,23 @@ func emitPlacementResourceMetric(
 		value,
 		hostname,
 		resourceType,
-		zone,
 	)
 }
 
-func placementResourceZone(provider resourceproviders.ResourceProvider, providers map[string]resourceproviders.ResourceProvider, zones map[string]string) string {
-	// A nested resource belongs to its root compute host's zone. Resolve the
-	// root first rather than interpreting a device name as a compute hostname.
-	if zone := zones[provider.RootProviderUUID]; zone != "" {
-		return zone
+// Nested providers belong to the compute host named by their root. Older
+// Placement versions omit the hierarchy and expose only flat providers.
+func emitProviderInfo(desc *prometheus.Desc, providers []resourceproviders.ResourceProvider, ch chan<- prometheus.Metric) {
+	names := make(map[string]string, len(providers))
+	for _, p := range providers {
+		names[p.UUID] = p.Name
 	}
-	if root, ok := providers[provider.RootProviderUUID]; ok {
-		provider = root
+	for _, p := range providers {
+		root := p.Name
+		if p.RootProviderUUID != "" {
+			root = names[p.RootProviderUUID]
+		}
+		if root != "" {
+			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, 1, p.Name, root)
+		}
 	}
-	// Fall back to the parent chain if the response omits root_provider_uuid.
-	for remaining := len(providers) + 1; remaining > 0; remaining-- {
-		if zone := zones[provider.UUID]; zone != "" {
-			return zone
-		}
-		if zone := zones[provider.Name]; zone != "" {
-			return zone
-		}
-		parent, ok := providers[provider.ParentProviderUUID]
-		if !ok {
-			break
-		}
-		provider = parent
-	}
-	return ""
 }

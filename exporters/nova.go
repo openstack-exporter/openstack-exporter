@@ -61,10 +61,10 @@ type NovaExporter struct {
 
 var (
 	defaultNovaServerStatusLabels = []string{"id", "status", "name", "tenant_id", "user_id", "address_ipv4",
-		"address_ipv6", "host_id", "hypervisor_hostname", "uuid", "availability_zone", "flavor_id", "flavor_name", "instance_libvirt", "zone"}
+		"address_ipv6", "host_id", "hypervisor_hostname", "uuid", "availability_zone", "flavor_id", "flavor_name", "instance_libvirt"}
 
-	defaultNovaHypervisorLabels = []string{"hostname", "availability_zone", "aggregates", "zone"}
-	defaultNovaRunningVMLabels  = []string{"hostname", "availability_zone", "aggregates", "tenant_id", "zone"}
+	defaultNovaHypervisorLabels = []string{"hostname", "availability_zone", "aggregates"}
+	defaultNovaRunningVMLabels  = []string{"hostname", "availability_zone", "aggregates", "tenant_id"}
 	defaultNovaLimitsLabels     = []string{"tenant", "tenant_id"}
 	defaultNovaQuotaLabels      = []string{"type", "tenant", "tenant_id"}
 )
@@ -77,6 +77,7 @@ var defaultNovaMetrics = []Metric{
 	{Name: "total_vms", Fn: ListAllServers},
 	{Name: "agent_state", Labels: []string{"id", "hostname", "service", "adminState", "zone", "disabledReason"}, Fn: ListNovaAgentState},
 	{Name: "running_vms", Labels: defaultNovaRunningVMLabels},
+	{Name: "hypervisor_info", Labels: []string{"hypervisor_hostname", "hostname"}},
 	{Name: "current_workload", Labels: defaultNovaHypervisorLabels, Fn: ListHypervisors},
 	{Name: "vcpus_available", Labels: defaultNovaHypervisorLabels},
 	{Name: "vcpus_used", Labels: defaultNovaHypervisorLabels},
@@ -92,7 +93,7 @@ var defaultNovaMetrics = []Metric{
 	{Name: "limits_memory_used", Labels: defaultNovaLimitsLabels},
 	{Name: "limits_instances_used", Labels: defaultNovaLimitsLabels},
 	{Name: "limits_instances_max", Labels: defaultNovaLimitsLabels},
-	{Name: "server_local_gb", Labels: []string{"name", "id", "tenant_id", "zone"}, Fn: ListUsage, Slow: true},
+	{Name: "server_local_gb", Labels: []string{"name", "id", "tenant_id"}, Fn: ListUsage, Slow: true},
 	{Name: "quota_cores", Labels: defaultNovaQuotaLabels, Fn: ListQuotas},
 	{Name: "quota_instances", Labels: defaultNovaQuotaLabels},
 	{Name: "quota_key_pairs", Labels: defaultNovaQuotaLabels},
@@ -211,25 +212,18 @@ func ListHypervisors(ctx context.Context, exporter *BaseOpenStackExporter, ch ch
 			}
 		}
 	}
-	serviceZones, err := computeHostZones(ctx, exporter.ClientV2)
-	if err != nil {
-		exporter.logger.Warn("Could not resolve compute service zones, using host aggregates", "err", err)
-	}
 
 	for _, hypervisor := range allHypervisors {
+		if metric := exporter.Metrics["hypervisor_info"]; metric != nil {
+			ch <- prometheus.MustNewConstMetric(metric.Metric, prometheus.GaugeValue, 1, hypervisor.HypervisorHostname, hypervisor.Service.Host)
+		}
 		availabilityZone := ""
 		if val, ok := hostToAzMap[hypervisor.Service.Host]; ok {
 			availabilityZone = val
 		}
-		// Preserve the aggregate-based availability_zone label. Service zones
-		// enrich only the new zone label, including the default compute zone.
-		zone := serviceZones[hypervisor.Service.Host]
-		if zone == "" {
-			zone = availabilityZone
-		}
 		aggregates := aggregatesLabel(hypervisor.Service.Host, hostToAggrMap)
 		ch <- prometheus.MustNewConstMetric(exporter.Metrics["current_workload"].Metric,
-			prometheus.GaugeValue, float64(hypervisor.CurrentWorkload), hypervisor.HypervisorHostname, availabilityZone, aggregates, zone)
+			prometheus.GaugeValue, float64(hypervisor.CurrentWorkload), hypervisor.HypervisorHostname, availabilityZone, aggregates)
 
 		var vcpus int
 		if !reflect.ValueOf(hypervisor.CPUInfo).IsZero() {
@@ -238,25 +232,25 @@ func ListHypervisors(ctx context.Context, exporter *BaseOpenStackExporter, ch ch
 			vcpus = hypervisor.VCPUs
 		}
 		ch <- prometheus.MustNewConstMetric(exporter.Metrics["vcpus_available"].Metric,
-			prometheus.GaugeValue, float64(vcpus), hypervisor.HypervisorHostname, availabilityZone, aggregates, zone)
+			prometheus.GaugeValue, float64(vcpus), hypervisor.HypervisorHostname, availabilityZone, aggregates)
 
 		ch <- prometheus.MustNewConstMetric(exporter.Metrics["vcpus_used"].Metric,
-			prometheus.GaugeValue, float64(hypervisor.VCPUsUsed), hypervisor.HypervisorHostname, availabilityZone, aggregates, zone)
+			prometheus.GaugeValue, float64(hypervisor.VCPUsUsed), hypervisor.HypervisorHostname, availabilityZone, aggregates)
 
 		ch <- prometheus.MustNewConstMetric(exporter.Metrics["memory_available_bytes"].Metric,
-			prometheus.GaugeValue, float64(hypervisor.MemoryMB*MEGABYTE), hypervisor.HypervisorHostname, availabilityZone, aggregates, zone)
+			prometheus.GaugeValue, float64(hypervisor.MemoryMB*MEGABYTE), hypervisor.HypervisorHostname, availabilityZone, aggregates)
 
 		ch <- prometheus.MustNewConstMetric(exporter.Metrics["memory_used_bytes"].Metric,
-			prometheus.GaugeValue, float64(hypervisor.MemoryMBUsed*MEGABYTE), hypervisor.HypervisorHostname, availabilityZone, aggregates, zone)
+			prometheus.GaugeValue, float64(hypervisor.MemoryMBUsed*MEGABYTE), hypervisor.HypervisorHostname, availabilityZone, aggregates)
 
 		ch <- prometheus.MustNewConstMetric(exporter.Metrics["local_storage_available_bytes"].Metric,
-			prometheus.GaugeValue, float64(hypervisor.LocalGB*GIGABYTE), hypervisor.HypervisorHostname, availabilityZone, aggregates, zone)
+			prometheus.GaugeValue, float64(hypervisor.LocalGB*GIGABYTE), hypervisor.HypervisorHostname, availabilityZone, aggregates)
 
 		ch <- prometheus.MustNewConstMetric(exporter.Metrics["local_storage_used_bytes"].Metric,
-			prometheus.GaugeValue, float64(hypervisor.LocalGBUsed*GIGABYTE), hypervisor.HypervisorHostname, availabilityZone, aggregates, zone)
+			prometheus.GaugeValue, float64(hypervisor.LocalGBUsed*GIGABYTE), hypervisor.HypervisorHostname, availabilityZone, aggregates)
 
 		ch <- prometheus.MustNewConstMetric(exporter.Metrics["free_disk_bytes"].Metric,
-			prometheus.GaugeValue, float64(hypervisor.FreeDiskGB*GIGABYTE), hypervisor.HypervisorHostname, availabilityZone, aggregates, zone)
+			prometheus.GaugeValue, float64(hypervisor.FreeDiskGB*GIGABYTE), hypervisor.HypervisorHostname, availabilityZone, aggregates)
 
 	}
 
@@ -402,7 +396,7 @@ func ListAllServers(ctx context.Context, exporter *BaseOpenStackExporter, ch cha
 		}
 		for labels, count := range runningVMs {
 			ch <- prometheus.MustNewConstMetric(exporter.Metrics["running_vms"].Metric,
-				prometheus.GaugeValue, float64(count), labels.hostname, labels.availabilityZone, "", labels.tenantID, labels.availabilityZone)
+				prometheus.GaugeValue, float64(count), labels.hostname, labels.availabilityZone, "", labels.tenantID)
 		}
 	}
 
@@ -413,7 +407,7 @@ func ListAllServers(ctx context.Context, exporter *BaseOpenStackExporter, ch cha
 			labelValues := []string{
 				server.ID, server.Status, server.Name, server.TenantID,
 				server.UserID, server.AccessIPv4, server.AccessIPv6, server.HostID, server.HypervisorHostname, server.ID,
-				server.AvailabilityZone, flavorID, flavorName, server.InstanceName, server.AvailabilityZone,
+				server.AvailabilityZone, flavorID, flavorName, server.InstanceName,
 			}
 			metadataValues := exporter.NovaMetadataMapping.Extract(server.Metadata)
 
@@ -481,24 +475,12 @@ func ListUsage(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- p
 	if err != nil {
 		return err
 	}
-	serverZones := make(map[string]string)
-	pages, err := servers.List(exporter.ClientV2, getServerListOptions(exporter.TenantID)).AllPages(ctx)
-	if err == nil {
-		var allServers []servers.Server
-		allServers, err = servers.ExtractServers(pages)
-		for _, server := range allServers {
-			serverZones[server.ID] = server.AvailabilityZone
-		}
-	}
-	if err != nil {
-		exporter.logger.Warn("Could not resolve server usage zones", "err", err)
-	}
 
 	// Server status metrics
 	for _, tenant := range allTenantsUsage {
 		for _, server := range tenant.ServerUsages {
 			ch <- prometheus.MustNewConstMetric(exporter.Metrics["server_local_gb"].Metric,
-				prometheus.GaugeValue, float64(server.LocalGB), server.Name, server.InstanceID, tenant.TenantID, serverZones[server.InstanceID])
+				prometheus.GaugeValue, float64(server.LocalGB), server.Name, server.InstanceID, tenant.TenantID)
 		}
 	}
 

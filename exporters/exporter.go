@@ -64,7 +64,6 @@ type PrometheusMetric struct {
 
 type ExporterConfig struct {
 	ClientV2                 *gophercloudv2.ServiceClient
-	EndpointOpts             gophercloudv2.EndpointOpts
 	ServiceName              string
 	Prefix                   string
 	DisabledMetrics          []string
@@ -243,11 +242,7 @@ func NewExporter(name, prefix, cloud string, disabledMetrics []string, endpointT
 		}
 	}
 
-	provider, cloudConfig, endpointOpts, err := newAuthenticatedProviderClient(&optsv2, transport, endpointType)
-	if err != nil {
-		return nil, err
-	}
-	clientV2, err := serviceClientForProvider(name, provider, cloudConfig, endpointOpts)
+	clientV2, err := NewServiceClientV2(name, &optsv2, transport, endpointType)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +253,6 @@ func NewExporter(name, prefix, cloud string, disabledMetrics []string, endpointT
 
 	exporterConfig := ExporterConfig{
 		ClientV2:                 clientV2,
-		EndpointOpts:             endpointOpts,
 		ServiceName:              name,
 		Prefix:                   prefix,
 		DisabledMetrics:          disabledMetrics,

@@ -602,6 +602,40 @@ Index | Status
 18 |soft_deleting
 19 |inactive
 
+## Availability zones for Nova and Placement
+
+The [example recording rules](examples/zones.rules.yml) use existing API responses
+to associate resources with zones. Enable both compute and placement on the same
+scrape target. Adjust the matching labels if your targets use different cloud or
+region identifiers.
+
+* `openstack_nova_hypervisor_info` maps the compute service host (`hostname`)
+  to `hypervisor_hostname`. The service's `agent_state` supplies the zone,
+  including the default zone for hosts outside an availability zone aggregate.
+* `openstack_placement_resource_provider_info` maps the provider name (`hostname`)
+  to the root provider name (`hypervisor_hostname`). This assumes Nova names
+  the root after the hypervisor. Without hierarchy data each provider maps to itself.
+
+After loading the rules, query capacity by zone with:
+
+```promql
+sum by (zone, resourcetype) (
+  openstack_placement_resource_total
+  * on (job, instance, cloud, region, hostname) group_left(zone)
+    openstack:provider_zone:info
+)
+```
+
+Unmatched providers are omitted from this query. The original Placement series
+remain available with unchanged labels even when Nova is unavailable.
+For hypervisor metrics, join on the hypervisor name (their `hostname` label)
+using `label_replace(openstack:hypervisor_zone:info, "hostname", "$1", "hypervisor_hostname", "(.+)")`.
+For VM metrics use the existing `availability_zone` on `server_status` and
+`running_vms`. The `openstack:server_local_gb:by_zone` rule uses that label
+for instances still present in the server list.
+
+Run `promtool test rules examples/zones.test.yml` to check the examples.
+
 ## Example metrics
 
 ```text

@@ -125,10 +125,6 @@ func NewServiceClientV2(service string, opts *clientconfigv2.ClientOpts, transpo
 		return nil, err
 	}
 
-	return serviceClientForProvider(service, pClient, cloud, eo)
-}
-
-func serviceClientForProvider(service string, pClient *gophercloudv2.ProviderClient, cloud *clientconfigv2.Cloud, eo gophercloudv2.EndpointOpts) (*gophercloudv2.ServiceClient, error) {
 	// Keep a map of the EndpointOpts for each service
 	endpointOptsV2Mu.Lock()
 	if endpointOptsV2 == nil {

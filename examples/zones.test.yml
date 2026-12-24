@@ -1,0 +1,39 @@
+rule_files:
+  - zones.rules.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'openstack_nova_agent_state{hostname="compute", service="nova-compute", zone="nova"}'
+        values: '0 stale'
+      - series: 'openstack_nova_agent_state{hostname="compute", service="nova-scheduler", zone="internal"}'
+        values: '1 1'
+      - series: 'openstack_nova_hypervisor_info{hostname="compute", hypervisor_hostname="node"}'
+        values: '1 1'
+      - series: 'openstack_placement_resource_provider_info{hostname="gpu", hypervisor_hostname="node"}'
+        values: '1 1'
+      - series: 'openstack_placement_resource_total{hostname="gpu", resourcetype="VGPU"}'
+        values: '4 4'
+      - series: 'openstack_nova_server_status{tenant_id="t", id="vm", availability_zone="nova"}'
+        values: '0 0'
+      - series: 'openstack_nova_server_local_gb{tenant_id="t", id="vm"}'
+        values: '10 10'
+    promql_expr_test:
+      - expr: openstack_placement_resource_total * on (job, instance, cloud, region, hostname) group_left(zone) openstack:provider_zone:info
+        eval_time: 0m
+        exp_samples:
+          - labels: '{hostname="gpu", resourcetype="VGPU", zone="nova"}'
+            value: 4
+      - expr: openstack:provider_zone:info
+        eval_time: 1m
+        exp_samples: []
+      - expr: openstack_placement_resource_total
+        eval_time: 1m
+        exp_samples:
+          - labels: 'openstack_placement_resource_total{hostname="gpu", resourcetype="VGPU"}'
+            value: 4
+      - expr: openstack:server_local_gb:by_zone
+        eval_time: 1m
+        exp_samples:
+          - labels: 'openstack:server_local_gb:by_zone{tenant_id="t", id="vm", availability_zone="nova"}'
+            value: 10

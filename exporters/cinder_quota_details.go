@@ -31,7 +31,7 @@ func emitCinderDetails(e *BaseOpenStackExporter, ch chan<- prometheus.Metric, te
 	}
 	for key, raw := range fields {
 		resource, kind, typed := strings.Cut(key, "_")
-		if key != "groups" && key != "per_volume_gigabytes" && !(typed && kind != "" && (resource == "volumes" || resource == "snapshots" || resource == "gigabytes")) {
+		if key != "groups" && key != "per_volume_gigabytes" && (!typed || kind == "" || (resource != "volumes" && resource != "snapshots" && resource != "gigabytes")) {
 			continue
 		}
 		var q struct {
@@ -39,7 +39,7 @@ func emitCinderDetails(e *BaseOpenStackExporter, ch chan<- prometheus.Metric, te
 			InUse *int `json:"in_use"`
 		}
 		if err := json.Unmarshal(raw, &q); err != nil {
-			return fmt.Errorf("Cinder quota %s: %w", key, err)
+			return fmt.Errorf("cinder quota %s: %w", key, err)
 		}
 		switch key {
 		case "groups":

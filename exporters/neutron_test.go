@@ -504,9 +504,18 @@ func (suite *NeutronTestSuite) TestNeutronIPAvailabilityDisabledMetricGuard() {
 
 	novaMetadataMapping := new(utils.LabelMappingFlag)
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{}))
-	exporter, err := NewExporter("network", suite.Prefix, cloudName, disabledMetrics, "public", false, false, false, false, "", "", novaMetadataMapping, 10, func() (string, error) {
-		return DEFAULT_UUID, nil
-	}, logger)
+	opts := ExporterOptions{
+		Cloud:               cloudName,
+		Prefix:              suite.Prefix,
+		DisabledMetrics:     disabledMetrics,
+		EndpointType:        "public",
+		NovaMetadataMapping: novaMetadataMapping,
+		DnsConcurrentCount:  10,
+		UUIDGenFunc: func() (string, error) {
+			return DEFAULT_UUID, nil
+		},
+	}
+	exporter, err := NewExporter("network", opts, logger)
 	assert.NoError(suite.T(), err)
 
 	// Collection must not panic even though the detail metrics are disabled,

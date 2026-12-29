@@ -115,7 +115,7 @@ var fixtures map[string]string = map[string]string{
 	"/ironic/v1/nodes/detail?limit=1000&marker=0129d2fc-0e5c-4b5b-a73b-01844d913957&sort_dir=asc&sort_key=id": "ironic_nodes_empty",
 	"/volumes":  "cinder_api_discovery",
 	"/volumes/": "cinder_api_discovery",
-	"/volumes/volumes/detail?all_tenants=true":                           "cinder_volumes",
+	"/volumes/volumes/detail?all_tenants=true&limit=100":                 "cinder_volumes",
 	"/volumes/snapshots/detail":                                          "cinder_snapshots",
 	"/volumes/backups/detail":                                            "cinder_backups",
 	"/volumes/os-services":                                               "cinder_os_services",
@@ -185,9 +185,18 @@ func (suite *BaseOpenStackTestSuite) SetupTest() {
 
 	novaMetadataMapping := new(utils.LabelMappingFlag)
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{}))
-	exporter, err := NewExporter(suite.ServiceName, suite.Prefix, cloudName, []string{}, "public", false, false, false, false, "", "", novaMetadataMapping, 10, func() (string, error) {
-		return DEFAULT_UUID, nil
-	}, logger)
+	opts := ExporterOptions{
+		Cloud:               cloudName,
+		Prefix:              suite.Prefix,
+		DisabledMetrics:     []string{},
+		EndpointType:        "public",
+		NovaMetadataMapping: novaMetadataMapping,
+		DnsConcurrentCount:  10,
+		UUIDGenFunc: func() (string, error) {
+			return DEFAULT_UUID, nil
+		},
+	}
+	exporter, err := NewExporter(suite.ServiceName, opts, logger)
 
 	if err != nil {
 		suite.Require().NoError(err)

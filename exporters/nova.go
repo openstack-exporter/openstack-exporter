@@ -136,6 +136,7 @@ func NewNovaExporter(config *ExporterConfig, logger *slog.Logger) (*NovaExporter
 		}
 	}
 
+	registerNovaDetails(&exporter.BaseOpenStackExporter)
 	return &exporter, nil
 }
 
@@ -396,6 +397,13 @@ func ListAllServers(ctx context.Context, exporter *BaseOpenStackExporter, ch cha
 		}
 	}
 
+	if metric := exporter.Metrics["server_metadata_items"]; metric != nil {
+		for _, server := range allServers {
+			if server.Metadata != nil && (exporter.TenantID == "" || server.TenantID == exporter.TenantID) {
+				ch <- prometheus.MustNewConstMetric(metric.Metric, prometheus.GaugeValue, float64(len(server.Metadata)), server.TenantID, server.ID)
+			}
+		}
+	}
 	// Server status metrics
 	if !exporter.MetricIsDisabled("server_status") {
 		for _, server := range allServers {

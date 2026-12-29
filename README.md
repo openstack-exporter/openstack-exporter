@@ -242,6 +242,21 @@ clouds:
     verify: true | false  // disable || enable SSL certificate verification
 ```
 
+### Optional Cinder quota details
+
+Set `OS_EXPORTER_QUOTA_DETAILS=true` to expose additional fields from the
+existing Cinder quota usage response. This requires the slow volume limits
+collector and makes no additional requests.
+
+* `openstack_cinder_limits_groups_max` and `openstack_cinder_limits_groups_used` count volume groups per project.
+* `openstack_cinder_limits_per_volume_max_gb` reports the size limit for one volume.
+* `openstack_cinder_volume_type_quota_volumes` and `openstack_cinder_volume_type_quota_snapshots` report count limits by volume type.
+* `openstack_cinder_volume_type_used_volumes`, `openstack_cinder_volume_type_used_snapshots` and `openstack_cinder_volume_type_used_gigabytes` report Cinder usage by type.
+
+All metrics carry `tenant` and `tenant_id`. Per-type metrics also carry
+`volume_type`. Missing fields are omitted. A limit of -1 means unlimited
+at that scope. The project quota can still apply.
+
 ### OpenStack Domain filtering
 
 The exporter provides the flag `--domain-id`, this restricts some metrics to a specific domain.

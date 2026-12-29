@@ -2,7 +2,9 @@ package exporters
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 
@@ -92,6 +94,7 @@ func NewCinderExporter(config *ExporterConfig, logger *slog.Logger) (*CinderExpo
 		}
 	}
 
+	registerCinderDetails(&exporter.BaseOpenStackExporter)
 	return &exporter, nil
 }
 
@@ -311,11 +314,23 @@ func ListVolumeLimits(ctx context.Context, exporter *BaseOpenStackExporter, ch c
 
 	for _, p := range allProjects {
 		// Limits are obtained from the cinder API, so now we can just use this exporter's client
-		limits, err := quotasets.GetUsage(ctx, exporter.ClientV2, p.ID).Extract()
+		usage := quotasets.GetUsage(ctx, exporter.ClientV2, p.ID)
+		limits, err := usage.Extract()
 		if err != nil {
 			return err
 		}
 
+		if os.Getenv("OS_EXPORTER_QUOTA_DETAILS") == "true" {
+			var response struct {
+				Quota map[string]json.RawMessage `json:"quota_set"`
+			}
+			if err := usage.ExtractInto(&response); err != nil {
+				return err
+			}
+			if err := emitCinderDetails(exporter, ch, p.Name, p.ID, response.Quota); err != nil {
+				return err
+			}
+		}
 		// Quotas are obtained from the cinder API
 		quotas_p, err := quotasets.Get(ctx, exporter.ClientV2, p.ID).Extract()
 		if err != nil {

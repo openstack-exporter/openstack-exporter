@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/aggregates"
@@ -26,6 +28,12 @@ import (
 // Latest supported microversion for Nova which provides all metrics
 // See also: https://github.com/openstack-exporter/openstack-exporter/issues/249
 const novaLatestSupportedMicroversion = "2.87"
+
+// Nova stops serving the os-security-groups proxy API from microversion 2.36.
+const novaSecGroupsMaxMicroversion = "2.35"
+
+// Exporters can be rebuilt for each collection, so warn once per process.
+var novaSecGroupsNotFoundOnce sync.Once
 
 var knownServerStatuses = map[string]int{
 	"ACTIVE":            0,
@@ -334,8 +342,22 @@ func ListAZs(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- pro
 func ListComputeSecGroups(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
 	var allSecurityGroups []secgroups.SecurityGroup
 
-	allPagesSecurityGroups, err := secgroups.List(exporter.ClientV2).AllPages(ctx)
+	// A copy of the client is used to not affect other metrics.
+	client := *exporter.ClientV2
+	if ok, _ := utils.IsMicroversionAtLeast(client.Microversion, "2.36"); ok {
+		client.Microversion = novaSecGroupsMaxMicroversion
+	}
+
+	allPagesSecurityGroups, err := secgroups.List(&client).AllPages(ctx)
 	if err != nil {
+		// Neutron still provides security-group metrics, so a cloud that does
+		// not serve this endpoint should not fail the whole collection.
+		if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+			novaSecGroupsNotFoundOnce.Do(func() {
+				exporter.logger.Warn("Nova os-security-groups endpoint not found; openstack_nova_security_groups is not exported, use openstack_neutron_security_groups instead")
+			})
+			return nil
+		}
 		return err
 	}
 

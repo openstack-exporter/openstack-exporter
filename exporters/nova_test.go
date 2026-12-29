@@ -1,14 +1,52 @@
 package exporters
 
 import (
+	"context"
+	"net/http"
 	"strings"
 
+	"github.com/jarcoal/httpmock"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 )
 
 type NovaTestSuite struct {
 	BaseOpenStackTestSuite
+}
+
+func (suite *NovaTestSuite) TestSecurityGroupsEndpointNotFound() {
+	httpmock.RegisterResponder("GET", suite.MakeURL("/compute/os-security-groups", ""), httpmock.NewStringResponder(http.StatusNotFound, ""))
+
+	exporter := (*suite.Exporter).(*NovaExporter)
+	err := ListComputeSecGroups(context.Background(), &exporter.BaseOpenStackExporter, make(chan prometheus.Metric, 1))
+	assert.NoError(suite.T(), err)
+}
+
+func (suite *NovaTestSuite) TestSecurityGroupsUseMicroversion235() {
+	exporter := (*suite.Exporter).(*NovaExporter)
+	saved := exporter.ClientV2.Microversion
+	defer func() { exporter.ClientV2.Microversion = saved }()
+
+	for _, tc := range []struct{ client, want string }{
+		{"2.87", "2.35"},
+		{"2.10", "2.10"},
+	} {
+		exporter.ClientV2.Microversion = tc.client
+		var got string
+		httpmock.RegisterResponder("GET", suite.MakeURL("/compute/os-security-groups", ""), func(req *http.Request) (*http.Response, error) {
+			got = req.Header.Get("X-OpenStack-Nova-API-Version")
+			resp, err := httpmock.NewJsonResponse(http.StatusOK, map[string]any{"security_groups": []any{map[string]any{"id": "1"}}})
+			resp.Request = req // gophercloud's pager reads the request URL
+			return resp, err
+		})
+
+		ch := make(chan prometheus.Metric, 1)
+		suite.Require().NoError(ListComputeSecGroups(context.Background(), &exporter.BaseOpenStackExporter, ch))
+		suite.Equal(tc.want, got)
+		suite.Equal(tc.client, exporter.ClientV2.Microversion, "shared client must keep its microversion")
+		suite.Len(ch, 1)
+	}
 }
 
 var novaExpectedUp = `

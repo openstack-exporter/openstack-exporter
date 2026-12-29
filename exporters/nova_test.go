@@ -579,6 +579,8 @@ openstack_nova_vcpus_available{aggregates="",availability_zone="",hostname="host
 		"openstack_nova_vcpus_available",
 	)
 	assert.NoError(suite.T(), err)
+}
+
 func (suite *NovaTestSuite) TestFlavorMapperResolve() {
 	mapper := &flavorMapper{
 		idByName: map[string]string{"m1.tiny": "1"},

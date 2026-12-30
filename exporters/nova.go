@@ -69,7 +69,7 @@ type NovaExporter struct {
 
 var (
 	defaultNovaServerStatusLabels = []string{"id", "status", "name", "tenant_id", "user_id", "address_ipv4",
-		"address_ipv6", "host_id", "hypervisor_hostname", "uuid", "availability_zone", "flavor_id", "flavor_name", "instance_libvirt"}
+		"address_ipv6", "host_id", "hypervisor_hostname", "uuid", "availability_zone", "flavor_id", "flavor_name", "instance_libvirt", "image_id"}
 
 	defaultNovaHypervisorLabels = []string{"hostname", "availability_zone", "aggregates"}
 	defaultNovaRunningVMLabels  = []string{"hostname", "availability_zone", "aggregates", "tenant_id"}
@@ -421,11 +421,18 @@ func ListAllServers(ctx context.Context, exporter *BaseOpenStackExporter, ch cha
 	// Server status metrics
 	if !exporter.MetricIsDisabled("server_status") {
 		for _, server := range allServers {
+			imageID := ""
+			if server.Image != nil {
+				if val, exists := server.Image["id"]; exists {
+					imageID = fmt.Sprintf("%v", val)
+				}
+			}
+
 			flavorID, flavorName := flavorMapper.Resolve(server.Flavor)
 			labelValues := []string{
 				server.ID, server.Status, server.Name, server.TenantID,
 				server.UserID, server.AccessIPv4, server.AccessIPv6, server.HostID, server.HypervisorHostname, server.ID,
-				server.AvailabilityZone, flavorID, flavorName, server.InstanceName,
+				server.AvailabilityZone, flavorID, flavorName, server.InstanceName, imageID,
 			}
 			metadataValues := exporter.NovaMetadataMapping.Extract(server.Metadata)
 

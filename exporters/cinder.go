@@ -3,6 +3,7 @@ package exporters
 import (
 	"context"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 
@@ -65,8 +66,11 @@ var defaultCinderMetrics = []Metric{
 	{Name: "volume_gb", Labels: []string{"id", "name", "status", "availability_zone", "bootable", "tenant_id", "user_id", "volume_type", "server_id"}, Fn: nil},
 	{Name: "volume_status", Labels: []string{"id", "name", "status", "bootable", "tenant_id", "size", "volume_type", "server_id"}, Fn: ListVolumesStatus, Slow: false, DeprecatedVersion: "1.4"},
 	{Name: "volume_status_counter", Labels: []string{"status"}, Fn: nil},
+	{Name: "pool_capacity_allocated_gb", Labels: []string{"name", "volume_backend_name", "vendor_name"}, Fn: nil},
 	{Name: "pool_capacity_free_gb", Labels: []string{"name", "volume_backend_name", "vendor_name"}, Fn: ListCinderPoolCapacityFree},
 	{Name: "pool_capacity_total_gb", Labels: []string{"name", "volume_backend_name", "vendor_name"}, Fn: nil},
+	{Name: "pool_max_over_subscription_ratio", Labels: []string{"name", "volume_backend_name", "vendor_name"}, Fn: nil},
+	{Name: "pool_reserved_percentage", Labels: []string{"name", "volume_backend_name", "vendor_name"}, Fn: nil},
 	{Name: "limits_volume_max_gb", Labels: []string{"tenant", "tenant_id"}, Fn: ListVolumeLimits, Slow: true},
 	{Name: "limits_volume_used_gb", Labels: []string{"tenant", "tenant_id"}, Fn: nil, Slow: true},
 	{Name: "limits_backup_max_gb", Labels: []string{"tenant", "tenant_id"}, Fn: nil, Slow: true},
@@ -294,10 +298,29 @@ func ListCinderPoolCapacityFree(ctx context.Context, exporter *BaseOpenStackExpo
 	}
 
 	for _, stat := range allStats {
-		ch <- prometheus.MustNewConstMetric(exporter.Metrics["pool_capacity_free_gb"].Metric, prometheus.GaugeValue,
-			float64(stat.Capabilities.FreeCapacityGB), stat.Name, stat.Capabilities.VolumeBackendName, stat.Capabilities.VendorName)
-		ch <- prometheus.MustNewConstMetric(exporter.Metrics["pool_capacity_total_gb"].Metric, prometheus.GaugeValue,
-			float64(stat.Capabilities.TotalCapacityGB), stat.Name, stat.Capabilities.VolumeBackendName, stat.Capabilities.VendorName)
+		emit := func(metricName string, val float64) {
+			if m, ok := exporter.Metrics[metricName]; ok {
+				ch <- prometheus.MustNewConstMetric(
+					m.Metric, prometheus.GaugeValue, val,
+					stat.Name, stat.Capabilities.VolumeBackendName, stat.Capabilities.VendorName,
+				)
+			}
+		}
+
+		emit("pool_capacity_free_gb", stat.Capabilities.FreeCapacityGB)
+		emit("pool_capacity_total_gb", stat.Capabilities.TotalCapacityGB)
+		emit("pool_capacity_allocated_gb", stat.Capabilities.AllocatedCapacityGB)
+		emit("pool_reserved_percentage", float64(stat.Capabilities.ReservedPercentage))
+
+		if stat.Capabilities.MaxOverSubscriptionRatio != "" {
+			ratio, err := strconv.ParseFloat(stat.Capabilities.MaxOverSubscriptionRatio, 64)
+			if err != nil || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+				exporter.logger.Debug("skipping non-numeric pool max_over_subscription_ratio",
+					"pool", stat.Name, "value", stat.Capabilities.MaxOverSubscriptionRatio)
+				continue
+			}
+			emit("pool_max_over_subscription_ratio", ratio)
+		}
 	}
 
 	return nil

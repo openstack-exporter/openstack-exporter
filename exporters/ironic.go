@@ -28,7 +28,7 @@ type IronicExporter struct {
 }
 
 var defaultIronicMetrics = []Metric{
-	{Name: "node", Labels: []string{"id", "name", "provision_state", "power_state", "maintenance", "maintenance_reason", "conductor_group", "traits", "instance_uuid", "lessee", "last_error", "serial_number", "console_enabled", "resource_class", "deploy_kernel", "deploy_ramdisk", "retired", "retired_reason"}, Fn: ListNodes},
+	{Name: "node", Labels: []string{"id", "name", "provision_state", "power_state", "maintenance", "maintenance_reason", "conductor_group", "traits", "instance_uuid", "lessee", "last_error", "serial_number", "console_enabled", "resource_class", "deploy_kernel", "deploy_ramdisk", "retired", "retired_reason", "vendor", "memory_mb", "cpus", "local_gb", "cpu_arch", "capabilities"}, Fn: ListNodes},
 	{Name: "node_updated_at", Labels: []string{"id", "name", "provision_state"}, Fn: nil},
 	{Name: "node_provision_updated_at", Labels: []string{"id", "name", "provision_state"}, Fn: nil},
 }
@@ -118,7 +118,10 @@ func ListNodes(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- p
 			prometheus.GaugeValue, 1.0, node.UUID, node.Name, node.ProvisionState, node.PowerState,
 			strconv.FormatBool(node.Maintenance), sanitizeMetricString(node.MaintenanceReason), node.ConductorGroup, strings.Join(node.Traits, " "),
 			node.InstanceUUID, node.Lessee, sanitizeMetricString(node.LastError), serialNumber, strconv.FormatBool(node.ConsoleEnabled), node.ResourceClass,
-			deployKernel, deployRamdisk, strconv.FormatBool(node.Retired), node.RetiredReason)
+			deployKernel, deployRamdisk, strconv.FormatBool(node.Retired), node.RetiredReason,
+			getPropertyString(node.Properties, "vendor"), getPropertyString(node.Properties, "memory_mb"),
+			getPropertyString(node.Properties, "cpus"), getPropertyString(node.Properties, "local_gb"),
+			getPropertyString(node.Properties, "cpu_arch"), getPropertyString(node.Properties, "capabilities"))
 
 		if !node.UpdatedAt.IsZero() {
 			ch <- prometheus.MustNewConstMetric(
@@ -175,6 +178,20 @@ func getNestedExtraString(extra map[string]any, key string, nestedKey string) st
 	}
 
 	return getExtraString(nested, nestedKey)
+}
+
+// getPropertyString formats a node property. Ironic stores sizes and counts as
+// either strings or numbers.
+func getPropertyString(properties map[string]any, key string) string {
+	switch v := properties[key].(type) {
+	case string:
+		return v
+	case float64:
+		// Not %v, which renders 1048576 as 1.048576e+06.
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	default:
+		return ""
+	}
 }
 
 func sanitizeMetricString(value string) string {

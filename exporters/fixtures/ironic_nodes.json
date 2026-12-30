@@ -70,10 +70,11 @@
       "reservation": null,
       "management_interface": "ipmitool",
       "properties": {
-        "memory_mb": 131072,
+        "vendor": "Dell Inc.",
+        "memory_mb": 1048576,
         "cpu_arch": "x86_64",
         "local_gb": 128,
-        "cpus": 48,
+        "cpus": "48",
         "capabilities": "boot_option:local,sw_tag:0123456,sw_port:Te1/2/1"
       },
       "bios_interface": "no-bios",

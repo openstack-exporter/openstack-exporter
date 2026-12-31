@@ -157,7 +157,8 @@ Flags:
       --[no-]disable-service.sharev2
                                  Disable the sharev2 service exporter in strict mode
       --[no-]disable-service.key-manager
-                                 Disable the key-manager service exporter in strict mode
+                                 Disable the key-manager service exporter (disabled unless
+                                 --no-disable-service.key-manager is given)
       --[no-]web.systemd-socket  Use systemd socket activation listeners instead of port listeners (Linux only).
       --web.listen-address=:9180 ...
                                  Addresses on which to expose metrics and web interface. Repeatable for multiple addresses.
@@ -186,6 +187,9 @@ Single-cloud service selection behavior:
 * `--no-disable-service.<service>` explicitly enables that exporter.
 * `--disable-service-autodetect` disables autodetection and treats remaining `AUTO` services as enabled (strict list mode from flags only).
 * In `--multi-cloud` mode, autodetection is not used; service flags define the configured set used by `/probe`.
+* The `key-manager` exporter is opt-in: it stays disabled in every mode, including with `--disable-service-autodetect` and `--multi-cloud`, unless `--no-disable-service.key-manager` is given. In `--multi-cloud` mode a request can also ask for it with `include_services`.
+
+The `key-manager` (Barbican) exporter only sees the project its credentials are scoped to, so its counts are for that project and not the whole cloud. It needs a project-scoped token that is allowed to list secrets, containers and orders (the `secrets:get`, `containers:get` and `orders:get` policies). It never reads secret payloads, so it doesn't need `secret:decrypt`. Barbican's default policies grant listing to the `member` role, which can also decrypt the project's non-private secrets, so a list-only credential needs a custom role and policy.
 
 Query Parameter | Description
 --- | ---

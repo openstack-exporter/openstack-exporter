@@ -126,6 +126,9 @@ Flags:
       --nova.metadata-extra-labels=LABEL=KEY,KEY ...
                                  Map provided server metadata keys to labels in
                                  openstack_nova_server_status metric
+      --reload-interval=1h       How often services are re-detected and every
+                                 collector is re-bound; SIGHUP reloads at any
+                                 time; 0 disables the timer
       --[no-]disable-service.network
                                  Disable the network service exporter in strict mode
       --[no-]disable-service.compute
@@ -190,6 +193,38 @@ Single-cloud service selection behavior:
 * The `key-manager` exporter is opt-in: it stays disabled in every mode, including with `--disable-service-autodetect` and `--multi-cloud`, unless `--no-disable-service.key-manager` is given. In `--multi-cloud` mode a request can also ask for it with `include_services`.
 
 The `key-manager` (Barbican) exporter only sees the project its credentials are scoped to, so its counts are for that project and not the whole cloud. It needs a project-scoped token that is allowed to list secrets, containers and orders (the `secrets:get`, `containers:get` and `orders:get` policies). It never reads secret payloads, so it doesn't need `secret:decrypt`. Barbican's default policies grant listing to the `member` role, which can also decrypt the project's non-private secrets, so a list-only credential needs a custom role and policy.
+
+### Collector lifecycle
+
+Every service collector is *bound* before it serves metrics: the exporter
+authenticates to Keystone, looks the service up in the catalog and runs the
+service's own probes (API microversion, extensions). Binding happens in the
+background, so the HTTP endpoint is up before the first bind finishes, and it
+is repeated:
+
+* every `--reload-interval` (default one hour, `0` disables the timer) and on
+  `SIGHUP`, when the service list is re-detected and every collector is bound
+  again with a fresh token. A bind that fails keeps the previous collector;
+* on every scrape for a service that is not bound yet, with exponential
+  backoff between attempts (5 s to 5 min).
+
+A service that is unreachable when the exporter starts therefore shows up as
+soon as it comes back, instead of staying missing until a restart. When the
+catalog lookup fails, the previous service list is kept, or just the
+explicitly enabled services on the first attempt, and the lookup is retried
+with backoff.
+
+The state is exposed next to the service metrics, so alerts do not need to
+know which services a cloud has:
+
+Metric | Labels | Meaning
+--- | --- | ---
+`openstack_exporter_collector_ready` | `cloud`, `service` | `1` while the collector is bound, `0` while it waits for a successful bind. Only tracked services appear.
+`openstack_exporter_collector_bound_timestamp_seconds` | `cloud`, `service` | Unix time of the last successful bind.
+`openstack_exporter_service_autodetect_success` | `cloud` | Single-cloud mode: `1` when the last catalog lookup succeeded, `0` when the exporter runs on the previous or the explicitly enabled service set.
+
+`openstack_<service>_up` keeps its meaning: whether the bound collector could
+collect from the service on this scrape.
 
 Query Parameter | Description
 --- | ---

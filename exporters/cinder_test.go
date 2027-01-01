@@ -1,8 +1,11 @@
 package exporters
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 
+	"github.com/jarcoal/httpmock"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 )
@@ -64,12 +67,21 @@ openstack_cinder_limits_volume_used_gb{tenant="service",tenant_id="3d594eb0f0474
 openstack_cinder_limits_volume_used_gb{tenant="swifttenanttest1",tenant_id="43ebde53fc314b1c9ea2b8c5dc744927"} 0
 openstack_cinder_limits_volume_used_gb{tenant="swifttenanttest2",tenant_id="2db68fed84324f29bb73130c6c2094fb"} 0
 openstack_cinder_limits_volume_used_gb{tenant="swifttenanttest4",tenant_id="4b1eb781a47440acb8af9850103e537f"} 0
+# HELP openstack_cinder_pool_capacity_allocated_gb pool_capacity_allocated_gb
+# TYPE openstack_cinder_pool_capacity_allocated_gb gauge
+openstack_cinder_pool_capacity_allocated_gb{name="i666testhost@FastPool01",vendor_name="EMC",volume_backend_name="VNX_Pool"} 32929
 # HELP openstack_cinder_pool_capacity_free_gb pool_capacity_free_gb
 # TYPE openstack_cinder_pool_capacity_free_gb gauge
 openstack_cinder_pool_capacity_free_gb{name="i666testhost@FastPool01",vendor_name="EMC",volume_backend_name="VNX_Pool"} 636.316
 # HELP openstack_cinder_pool_capacity_total_gb pool_capacity_total_gb
 # TYPE openstack_cinder_pool_capacity_total_gb gauge
 openstack_cinder_pool_capacity_total_gb{name="i666testhost@FastPool01",vendor_name="EMC",volume_backend_name="VNX_Pool"} 1692.429
+# HELP openstack_cinder_pool_max_over_subscription_ratio pool_max_over_subscription_ratio
+# TYPE openstack_cinder_pool_max_over_subscription_ratio gauge
+openstack_cinder_pool_max_over_subscription_ratio{name="i666testhost@FastPool01",vendor_name="EMC",volume_backend_name="VNX_Pool"} 1
+# HELP openstack_cinder_pool_reserved_percentage pool_reserved_percentage
+# TYPE openstack_cinder_pool_reserved_percentage gauge
+openstack_cinder_pool_reserved_percentage{name="i666testhost@FastPool01",vendor_name="EMC",volume_backend_name="VNX_Pool"} 21
 # HELP openstack_cinder_snapshot_gb snapshot_gb
 # TYPE openstack_cinder_snapshot_gb gauge
 openstack_cinder_snapshot_gb{id="b1323cda-8e4b-41c1-afc5-2fc791809c8c",name="test-volume-snapshot",status="available",tenant_id="bab7d5c60cd041a0a36f7c4b6e1dd978",volume_id="173f7b48-c4c1-4e70-9acc-086b39073506"} 1
@@ -126,5 +138,61 @@ openstack_cinder_volumes 2
 
 func (suite *CinderTestSuite) TestCinderExporter() {
 	err := testutil.CollectAndCompare(*suite.Exporter, strings.NewReader(cinderExpectedUp))
+	assert.NoError(suite.T(), err)
+}
+
+func (suite *CinderTestSuite) TestCinderPoolStringAndNonNumericCapabilities() {
+	httpmock.RegisterResponder(
+		"GET",
+		suite.MakeURL("/volumes/scheduler-stats/get_pools?detail=true", ""),
+		httpmock.NewJsonResponderOrPanic(http.StatusOK, json.RawMessage(`{
+			"pools": [
+				{
+					"name": "host@ceph-hdd#ceph-hdd",
+					"capabilities": {
+						"allocated_capacity_gb": 1469,
+						"free_capacity_gb": 3967.3,
+						"max_over_subscription_ratio": "20.0",
+						"reserved_percentage": 0,
+						"total_capacity_gb": 4178.46,
+						"vendor_name": "Open Source",
+						"volume_backend_name": "ceph-hdd"
+					}
+				},
+				{
+					"name": "host@lvm#lvm",
+					"capabilities": {
+						"allocated_capacity_gb": 100,
+						"free_capacity_gb": 400,
+						"max_over_subscription_ratio": "auto",
+						"reserved_percentage": 5,
+						"total_capacity_gb": 500,
+						"vendor_name": "Open Source",
+						"volume_backend_name": "lvm"
+					}
+				}
+			]
+		}`)),
+	)
+
+	expected := `
+# HELP openstack_cinder_pool_capacity_allocated_gb pool_capacity_allocated_gb
+# TYPE openstack_cinder_pool_capacity_allocated_gb gauge
+openstack_cinder_pool_capacity_allocated_gb{name="host@ceph-hdd#ceph-hdd",vendor_name="Open Source",volume_backend_name="ceph-hdd"} 1469
+openstack_cinder_pool_capacity_allocated_gb{name="host@lvm#lvm",vendor_name="Open Source",volume_backend_name="lvm"} 100
+# HELP openstack_cinder_pool_max_over_subscription_ratio pool_max_over_subscription_ratio
+# TYPE openstack_cinder_pool_max_over_subscription_ratio gauge
+openstack_cinder_pool_max_over_subscription_ratio{name="host@ceph-hdd#ceph-hdd",vendor_name="Open Source",volume_backend_name="ceph-hdd"} 20
+# HELP openstack_cinder_pool_reserved_percentage pool_reserved_percentage
+# TYPE openstack_cinder_pool_reserved_percentage gauge
+openstack_cinder_pool_reserved_percentage{name="host@ceph-hdd#ceph-hdd",vendor_name="Open Source",volume_backend_name="ceph-hdd"} 0
+openstack_cinder_pool_reserved_percentage{name="host@lvm#lvm",vendor_name="Open Source",volume_backend_name="lvm"} 5
+`
+
+	err := testutil.CollectAndCompare(*suite.Exporter, strings.NewReader(expected),
+		"openstack_cinder_pool_capacity_allocated_gb",
+		"openstack_cinder_pool_max_over_subscription_ratio",
+		"openstack_cinder_pool_reserved_percentage",
+	)
 	assert.NoError(suite.T(), err)
 }

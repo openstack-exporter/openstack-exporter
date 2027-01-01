@@ -88,6 +88,9 @@ type ExporterOptions struct {
 	DisableDeprecatedMetrics bool
 	// DisableCinderAgentUUID disables UUID generation for Cinder agent metrics.
 	DisableCinderAgentUUID bool
+	// EnableIronicDriverInfo adds the deploy_kernel and deploy_ramdisk labels to
+	// openstack_ironic_node. Their values may be sensitive, so it defaults to off.
+	EnableIronicDriverInfo bool
 	// DomainID restricts metric collection to a single Keystone domain.
 	// Empty means all domains.
 	DomainID string

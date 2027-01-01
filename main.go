@@ -60,6 +60,7 @@ var (
 	disableSlowMetrics       = kingpin.Flag("disable-slow-metrics", "Disable slow metrics for performance reasons").Default("false").Bool()
 	disableDeprecatedMetrics = kingpin.Flag("disable-deprecated-metrics", "Disable deprecated metrics").Default("false").Bool()
 	disableCinderAgentUUID   = kingpin.Flag("disable-cinder-agent-uuid", "Disable UUID generation for Cinder agents").Default("false").Bool()
+	enableIronicDriverInfo   = kingpin.Flag("enable-ironic-driver-info", "Expose Ironic deploy_kernel and deploy_ramdisk labels; values may contain sensitive information").Default("false").Bool()
 	cloud                    = kingpin.Arg("cloud", "name or id of the cloud to gather metrics from").String()
 	multiCloud               = kingpin.Flag("multi-cloud", "Toggle the multiple cloud scraping mode under /probe?cloud=").Default("false").Bool()
 	domainID                 = kingpin.Flag("domain-id", "Gather metrics only for the given Domain ID (defaults to all domains)").String()
@@ -139,6 +140,7 @@ func main() {
 		DisableSlowMetrics:       *disableSlowMetrics,
 		DisableDeprecatedMetrics: *disableDeprecatedMetrics,
 		DisableCinderAgentUUID:   *disableCinderAgentUUID,
+		EnableIronicDriverInfo:   *enableIronicDriverInfo,
 		DomainID:                 *domainID,
 		TenantID:                 *tenantID,
 		NovaMetadataMapping:      novaMetadataMapping,

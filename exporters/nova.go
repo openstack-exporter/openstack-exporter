@@ -4,9 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"reflect"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/aggregates"
@@ -26,6 +27,12 @@ import (
 // Latest supported microversion for Nova which provides all metrics
 // See also: https://github.com/openstack-exporter/openstack-exporter/issues/249
 const novaLatestSupportedMicroversion = "2.87"
+
+// Nova stops serving the os-security-groups proxy API from microversion 2.36.
+const novaSecGroupsMaxMicroversion = "2.35"
+
+// Exporters can be rebuilt for each collection, so warn once per process.
+var novaSecGroupsNotFoundOnce sync.Once
 
 var knownServerStatuses = map[string]int{
 	"ACTIVE":            0,
@@ -61,7 +68,7 @@ type NovaExporter struct {
 
 var (
 	defaultNovaServerStatusLabels = []string{"id", "status", "name", "tenant_id", "user_id", "address_ipv4",
-		"address_ipv6", "host_id", "hypervisor_hostname", "uuid", "availability_zone", "flavor_id", "flavor_name", "instance_libvirt"}
+		"address_ipv6", "host_id", "hypervisor_hostname", "uuid", "availability_zone", "flavor_id", "flavor_name", "instance_libvirt", "image_id"}
 
 	defaultNovaHypervisorLabels = []string{"hostname", "availability_zone", "aggregates"}
 	defaultNovaRunningVMLabels  = []string{"hostname", "availability_zone", "aggregates", "tenant_id"}
@@ -227,8 +234,13 @@ func ListHypervisors(ctx context.Context, exporter *BaseOpenStackExporter, ch ch
 			prometheus.GaugeValue, float64(hypervisor.CurrentWorkload), hypervisor.HypervisorHostname, availabilityZone, aggregates)
 
 		var vcpus int
-		if !reflect.ValueOf(hypervisor.CPUInfo).IsZero() {
-			vcpus = max(hypervisor.CPUInfo.Topology.Cells, 1) * hypervisor.CPUInfo.Topology.Sockets * hypervisor.CPUInfo.Topology.Cores * hypervisor.CPUInfo.Topology.Threads
+		cpuInfo := hypervisor.CPUInfo
+		// Check the values of the Topology fields instead of checking the struct for nil
+		if cpuInfo.Topology.Cores > 0 && cpuInfo.Topology.Threads > 0 && cpuInfo.Topology.Sockets > 0 {
+			vcpus = max(cpuInfo.Topology.Cells, 1) *
+				cpuInfo.Topology.Sockets *
+				cpuInfo.Topology.Cores *
+				cpuInfo.Topology.Threads
 		} else {
 			vcpus = hypervisor.VCPUs
 		}
@@ -339,8 +351,22 @@ func ListAZs(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- pro
 func ListComputeSecGroups(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
 	var allSecurityGroups []secgroups.SecurityGroup
 
-	allPagesSecurityGroups, err := secgroups.List(exporter.ClientV2).AllPages(ctx)
+	// A copy of the client is used to not affect other metrics.
+	client := *exporter.ClientV2
+	if ok, _ := utils.IsMicroversionAtLeast(client.Microversion, "2.36"); ok {
+		client.Microversion = novaSecGroupsMaxMicroversion
+	}
+
+	allPagesSecurityGroups, err := secgroups.List(&client).AllPages(ctx)
 	if err != nil {
+		// Neutron still provides security-group metrics, so a cloud that does
+		// not serve this endpoint should not fail the whole collection.
+		if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+			novaSecGroupsNotFoundOnce.Do(func() {
+				exporter.logger.Warn("Nova os-security-groups endpoint not found; openstack_nova_security_groups is not exported, use openstack_neutron_security_groups instead")
+			})
+			return nil
+		}
 		return err
 	}
 
@@ -404,11 +430,18 @@ func ListAllServers(ctx context.Context, exporter *BaseOpenStackExporter, ch cha
 	// Server status metrics
 	if !exporter.MetricIsDisabled("server_status") {
 		for _, server := range allServers {
+			imageID := ""
+			if server.Image != nil {
+				if val, exists := server.Image["id"]; exists {
+					imageID = fmt.Sprintf("%v", val)
+				}
+			}
+
 			flavorID, flavorName := flavorMapper.Resolve(server.Flavor)
 			labelValues := []string{
 				server.ID, server.Status, server.Name, server.TenantID,
 				server.UserID, server.AccessIPv4, server.AccessIPv6, server.HostID, server.HypervisorHostname, server.ID,
-				server.AvailabilityZone, flavorID, flavorName, server.InstanceName,
+				server.AvailabilityZone, flavorID, flavorName, server.InstanceName, imageID,
 			}
 			metadataValues := exporter.NovaMetadataMapping.Extract(server.Metadata)
 

@@ -37,6 +37,41 @@ func TestApplyAutodetection(t *testing.T) {
 	assert.Equal(t, serviceDisabled, serviceStates["dns"])
 }
 
+func TestOptInServicesNeedExplicitFlag(t *testing.T) {
+	newStates := func() map[string]serviceState {
+		states := make(map[string]serviceState, len(exporters.SupportedExporters))
+		for _, service := range exporters.SupportedExporters {
+			states[service] = defaultServiceState(service)
+		}
+		return states
+	}
+	// setAutoServicesState(..., serviceEnabled) is what --multi-cloud and
+	// --disable-service-autodetect do.
+	modes := map[string]func(map[string]serviceState){
+		"autodetection": func(states map[string]serviceState) {
+			applyAutodetection(states, exporters.SupportedExporters)
+		},
+		"autodetection disabled or multi-cloud": func(states map[string]serviceState) {
+			setAutoServicesState(states, serviceEnabled)
+		},
+	}
+
+	for name, resolve := range modes {
+		t.Run(name, func(t *testing.T) {
+			states := newStates()
+			resolve(states)
+			services := getEnabledServicesFromStates(states)
+			assert.NotContains(t, services, "key-manager")
+			assert.Len(t, services, len(exporters.SupportedExporters)-len(exporters.OptInExporters))
+
+			states = newStates()
+			states["key-manager"] = serviceEnabled
+			resolve(states)
+			assert.Contains(t, getEnabledServicesFromStates(states), "key-manager")
+		})
+	}
+}
+
 func TestGetEnabledServicesFromStates(t *testing.T) {
 	serviceStates := make(map[string]serviceState, len(exporters.SupportedExporters))
 	for _, service := range exporters.SupportedExporters {

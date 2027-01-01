@@ -1,14 +1,52 @@
 package exporters
 
 import (
+	"context"
+	"net/http"
 	"strings"
 
+	"github.com/jarcoal/httpmock"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 )
 
 type NovaTestSuite struct {
 	BaseOpenStackTestSuite
+}
+
+func (suite *NovaTestSuite) TestSecurityGroupsEndpointNotFound() {
+	httpmock.RegisterResponder("GET", suite.MakeURL("/compute/os-security-groups", ""), httpmock.NewStringResponder(http.StatusNotFound, ""))
+
+	exporter := (*suite.Exporter).(*NovaExporter)
+	err := ListComputeSecGroups(context.Background(), &exporter.BaseOpenStackExporter, make(chan prometheus.Metric, 1))
+	assert.NoError(suite.T(), err)
+}
+
+func (suite *NovaTestSuite) TestSecurityGroupsUseMicroversion235() {
+	exporter := (*suite.Exporter).(*NovaExporter)
+	saved := exporter.ClientV2.Microversion
+	defer func() { exporter.ClientV2.Microversion = saved }()
+
+	for _, tc := range []struct{ client, want string }{
+		{"2.87", "2.35"},
+		{"2.10", "2.10"},
+	} {
+		exporter.ClientV2.Microversion = tc.client
+		var got string
+		httpmock.RegisterResponder("GET", suite.MakeURL("/compute/os-security-groups", ""), func(req *http.Request) (*http.Response, error) {
+			got = req.Header.Get("X-OpenStack-Nova-API-Version")
+			resp, err := httpmock.NewJsonResponse(http.StatusOK, map[string]any{"security_groups": []any{map[string]any{"id": "1"}}})
+			resp.Request = req // gophercloud's pager reads the request URL
+			return resp, err
+		})
+
+		ch := make(chan prometheus.Metric, 1)
+		suite.Require().NoError(ListComputeSecGroups(context.Background(), &exporter.BaseOpenStackExporter, ch))
+		suite.Equal(tc.want, got)
+		suite.Equal(tc.client, exporter.ClientV2.Microversion, "shared client must keep its microversion")
+		suite.Len(ch, 1)
+	}
 }
 
 var novaExpectedUp = `
@@ -493,7 +531,7 @@ openstack_nova_server_local_gb{id="6c773231-6532-447d-b651-9e0d1518b31d",name="o
 openstack_nova_server_local_gb{id="f99bb4a3-90ff-46fa-b8ec-2ef6ac1f3b7d",name="openstack-monitoring-2-prod-zone",tenant_id="110f6313d2d346b4aa90eabe4970b62a"} 10
 # HELP openstack_nova_server_status server_status
 # TYPE openstack_nova_server_status gauge
-openstack_nova_server_status{address_ipv4="1.2.3.4",address_ipv6="80fe::",availability_zone="nova",flavor_id="1",flavor_name="m1.tiny",host_id="2091634baaccdc4c5a1d57069c833e402921df696b7f970791b12ec6",hypervisor_hostname="fake-mini",id="2ce4c5b3-2866-4972-93ce-77a2ea46a7f9",instance_libvirt="instance-00000001",name="new-server-test",status="ACTIVE",tenant_id="6f70656e737461636b20342065766572",user_id="fake",uuid="2ce4c5b3-2866-4972-93ce-77a2ea46a7f9"} 0
+openstack_nova_server_status{address_ipv4="1.2.3.4",address_ipv6="80fe::",availability_zone="nova",flavor_id="1",flavor_name="m1.tiny",host_id="2091634baaccdc4c5a1d57069c833e402921df696b7f970791b12ec6",hypervisor_hostname="fake-mini",id="2ce4c5b3-2866-4972-93ce-77a2ea46a7f9",image_id="70a599e0-31e7-49b7-b260-868f441e862b",instance_libvirt="instance-00000001",name="new-server-test",status="ACTIVE",tenant_id="6f70656e737461636b20342065766572",user_id="fake",uuid="2ce4c5b3-2866-4972-93ce-77a2ea46a7f9"} 0
 # HELP openstack_nova_total_vms total_vms
 # TYPE openstack_nova_total_vms gauge
 openstack_nova_total_vms 1
@@ -510,6 +548,75 @@ openstack_nova_vcpus_used{aggregates="",availability_zone="",hostname="host1"} 0
 
 func (suite *NovaTestSuite) TestNovaExporter() {
 	err := testutil.CollectAndCompare(*suite.Exporter, strings.NewReader(novaExpectedUp))
+	assert.NoError(suite.T(), err)
+}
+
+// TestNovaHypervisorsFallbackToVCPUsOnIncompleteTopology verifies that when
+// cpu_info is present but has a zero topology field (e.g. cores=0), the
+// exporter falls back to hypervisor.VCPUs instead of reporting 0 vCPUs.
+//
+// This test fails against the original reflect.ValueOf(...).IsZero() implementation
+// because a CPUInfo with arch/model/vendor populated is not zero-valued, so the old
+// code enters the topology multiplication branch and computes max(1,1)*2*0*2 = 0.
+// The corrected per-field check detects cores=0 and falls back to hypervisor.VCPUs.
+func (suite *NovaTestSuite) TestNovaHypervisorsFallbackToVCPUsOnIncompleteTopology() {
+	response := &http.Response{
+		Body: httpmock.NewRespBodyFromBytes([]byte(`{
+		"hypervisors": [
+			{
+				"id": 3,
+				"hypervisor_hostname": "host-with-incomplete-topology",
+				"state": "up",
+				"status": "enabled",
+				"hypervisor_type": "fake",
+				"hypervisor_version": 1000,
+				"host_ip": "1.1.1.1",
+				"service": {
+					"id": 9,
+					"host": "host-with-incomplete-topology",
+					"disabled_reason": null
+				},
+				"vcpus": 8,
+				"memory_mb": 8192,
+				"local_gb": 1028,
+				"vcpus_used": 0,
+				"memory_mb_used": 512,
+				"local_gb_used": 0,
+				"free_ram_mb": 7680,
+				"free_disk_gb": 1028,
+				"current_workload": 0,
+				"running_vms": 0,
+				"disk_available_least": 0,
+				"cpu_info": {
+					"arch": "x86_64",
+					"model": "Skylake-Server",
+					"vendor": "Intel",
+					"topology": {
+						"cells": 1,
+						"sockets": 2,
+						"cores": 0,
+						"threads": 2
+					}
+				}
+			}
+		]
+	}`)),
+		Header: http.Header{
+			"Content-Type": []string{"application/json"},
+		},
+		StatusCode: http.StatusOK,
+	}
+	httpmock.RegisterResponder("GET", suite.MakeURL("/compute/os-hypervisors/detail", ""), httpmock.ResponderFromResponse(response).Times(2))
+
+	err := testutil.CollectAndCompare(
+		*suite.Exporter,
+		strings.NewReader(`
+# HELP openstack_nova_vcpus_available vcpus_available
+# TYPE openstack_nova_vcpus_available gauge
+openstack_nova_vcpus_available{aggregates="",availability_zone="",hostname="host-with-incomplete-topology"} 8
+`),
+		"openstack_nova_vcpus_available",
+	)
 	assert.NoError(suite.T(), err)
 }
 

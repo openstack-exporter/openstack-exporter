@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -75,9 +76,12 @@ func main() {
 	serviceStates := make(map[string]serviceState, len(exporters.SupportedExporters))
 
 	for _, service := range exporters.SupportedExporters {
-		serviceStates[service] = serviceAuto
+		serviceStates[service] = defaultServiceState(service)
 		disableFlagName := fmt.Sprintf("disable-service.%s", service)
 		disableFlagHelp := fmt.Sprintf("Disable the %s service exporter in strict mode", service)
+		if serviceStates[service] == serviceDisabled {
+			disableFlagHelp = fmt.Sprintf("Disable the %s service exporter (disabled unless --no-disable-service.%s is given)", service, service)
+		}
 		serviceName := service
 		disableValue := false
 		kingpin.Flag(disableFlagName, disableFlagHelp).Default("false").Action(func(*kingpin.ParseContext) error {
@@ -204,6 +208,16 @@ func resolveServiceConfig(params ResolveServiceConfigParams, logger *slog.Logger
 	}
 
 	return enabledServices, nil
+}
+
+// defaultServiceState returns the state of a service without an explicit flag.
+// Opt-in services start disabled rather than auto, because auto services are
+// enabled by autodetection, --multi-cloud and --disable-service-autodetect.
+func defaultServiceState(service string) serviceState {
+	if slices.Contains(exporters.OptInExporters, service) {
+		return serviceDisabled
+	}
+	return serviceAuto
 }
 
 func setAutoServicesState(serviceStates map[string]serviceState, state serviceState) {

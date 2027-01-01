@@ -39,7 +39,11 @@ const (
 	TERABYTE
 )
 
-var SupportedExporters = []string{"network", "compute", "image", "volume", "identity", "object-store", "load-balancer", "container-infra", "dns", "baremetal", "gnocchi", "database", "orchestration", "placement", "sharev2"}
+var SupportedExporters = []string{"network", "compute", "image", "volume", "identity", "object-store", "load-balancer", "container-infra", "dns", "baremetal", "gnocchi", "database", "orchestration", "placement", "sharev2", "key-manager"}
+
+// OptInExporters are the supported exporters that stay disabled unless they
+// are enabled with an explicit --no-disable-service.<service> flag.
+var OptInExporters = []string{"key-manager"}
 
 type OpenStackExporter interface {
 	prometheus.Collector
@@ -317,6 +321,8 @@ func NewExporter(name string, opts ExporterOptions, logger *slog.Logger) (OpenSt
 		exporter, err = NewPlacementExporter(&exporterConfig, logger)
 	case "sharev2":
 		exporter, err = NewManilaExporter(&exporterConfig, logger)
+	case "key-manager":
+		exporter, err = NewBarbicanExporter(&exporterConfig, logger)
 	default:
 		return nil, fmt.Errorf("couldn't find a handler for %s exporter", name)
 	}

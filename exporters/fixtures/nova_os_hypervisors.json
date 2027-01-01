@@ -10,7 +10,7 @@
       "host_ip": "1.1.1.1",
       "service": {
         "id": 7,
-        "host": "host1",
+        "host": "host2",
         "disabled_reason": null
       },
       "vcpus": 2,

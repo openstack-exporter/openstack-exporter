@@ -33,6 +33,12 @@ func TestComputeIntegration(t *testing.T) {
 		metrics.requireMinValue(t, "openstack_nova_total_vms", nil, 1)
 	})
 
+	t.Run("nova_security_groups_present", func(t *testing.T) {
+		// Nova serves os-security-groups only below microversion 2.36; the
+		// server's project has at least its default group.
+		metrics.requireMinValue(t, "openstack_nova_security_groups", nil, 1)
+	})
+
 	t.Run("nova_server_local_gb_metric_present", func(t *testing.T) {
 		metrics.requireMetric(t, "openstack_nova_server_local_gb", labels{"id": server.ID})
 	})
@@ -48,6 +54,10 @@ func TestComputeIntegration(t *testing.T) {
 		metrics.requireLabels(t, "openstack_nova_server_status", labels{
 			"id": server.ID, "name": server.Name, "status": "ACTIVE", "uuid": server.ID,
 		}, "flavor_id", "tenant_id", "user_id", "host_id", "hypervisor_hostname")
+	})
+
+	t.Run("nova_server_image_id_label_present", func(t *testing.T) {
+		metrics.requireLabels(t, "openstack_nova_server_status", labels{"id": server.ID}, "image_id")
 	})
 
 	t.Run("nova_running_vms_grouped_by_server_tenant", func(t *testing.T) {

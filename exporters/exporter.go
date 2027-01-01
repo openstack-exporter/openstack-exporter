@@ -2,7 +2,6 @@ package exporters
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,7 +15,6 @@ import (
 	clientutilsv2 "github.com/gophercloud/utils/v2/client"
 	clientconfigv2 "github.com/gophercloud/utils/v2/openstack/clientconfig"
 	"github.com/hashicorp/go-uuid"
-	"github.com/mitchellh/go-homedir"
 	"github.com/openstack-exporter/openstack-exporter/utils"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/errgroup"
@@ -51,8 +49,8 @@ type OpenStackExporter interface {
 	MetricIsDisabled(name string) bool
 }
 
-func EnableExporter(service, prefix, cloud string, disabledMetrics []string, endpointType string, collectTime bool, disableSlowMetrics bool, disableDeprecatedMetrics bool, disableCinderAgentUUID bool, domainID string, tenantID string, novaMetadataMapping *utils.LabelMappingFlag, dnsConcurrentCount int, uuidGenFunc func() (string, error), logger *slog.Logger) (*OpenStackExporter, error) {
-	exporter, err := NewExporter(service, prefix, cloud, disabledMetrics, endpointType, collectTime, disableSlowMetrics, disableDeprecatedMetrics, disableCinderAgentUUID, domainID, tenantID, novaMetadataMapping, dnsConcurrentCount, uuidGenFunc, logger)
+func EnableExporter(service string, opts ExporterOptions, logger *slog.Logger) (*OpenStackExporter, error) {
+	exporter, err := NewExporter(service, opts, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -64,20 +62,49 @@ type PrometheusMetric struct {
 	Fn     ListFunc
 }
 
-type ExporterConfig struct {
-	ClientV2                 *gophercloudv2.ServiceClient
-	ServiceName              string
-	Prefix                   string
-	DisabledMetrics          []string
-	CollectTime              bool
-	UUIDGenFunc              func() (string, error)
-	DisableSlowMetrics       bool
+// ExporterOptions holds all user-supplied configuration for an exporter.
+// It is passed to EnableExporter / NewExporter and embedded in ExporterConfig,
+// which adds the resolved service client and service name.
+type ExporterOptions struct {
+	// Cloud is the name of the cloud entry in clouds.yaml to scrape.
+	Cloud string
+	// Prefix is the metric name prefix (default: "openstack").
+	Prefix string
+	// DisabledMetrics lists "exporter-metric" keys to suppress entirely
+	// (e.g. "cinder-snapshots").
+	DisabledMetrics []string
+	// EndpointType selects the OpenStack endpoint to connect to
+	// ("public", "internal" or "admin").
+	EndpointType string
+	// CollectTime enables emission of per-metric collection duration.
+	CollectTime bool
+	// DisableSlowMetrics suppresses metrics marked Slow in their definition.
+	DisableSlowMetrics bool
+	// DisableDeprecatedMetrics suppresses metrics that carry a DeprecatedVersion.
 	DisableDeprecatedMetrics bool
-	DisableCinderAgentUUID   bool
-	DomainID                 string
-	TenantID                 string
-	NovaMetadataMapping      *utils.LabelMappingFlag
-	DnsConcurrentCount       int
+	// DisableCinderAgentUUID disables UUID generation for Cinder agent metrics.
+	DisableCinderAgentUUID bool
+	// DomainID restricts metric collection to a single Keystone domain.
+	// Empty means all domains.
+	DomainID string
+	// TenantID restricts metric collection to a single project.
+	// Empty means all projects.
+	TenantID string
+	// NovaMetadataMapping maps Nova server metadata keys to extra labels on
+	// the openstack_nova_server_status metric.
+	NovaMetadataMapping *utils.LabelMappingFlag
+	// DnsConcurrentCount bounds concurrent requests when collecting DNS
+	// recordsets.
+	DnsConcurrentCount int
+	// UUIDGenFunc generates UUIDs for Cinder agents. Defaults to
+	// uuid.GenerateUUID when nil.
+	UUIDGenFunc func() (string, error)
+}
+
+type ExporterConfig struct {
+	ExporterOptions
+	ClientV2    *gophercloudv2.ServiceClient
+	ServiceName string
 }
 
 type BaseOpenStackExporter struct {
@@ -230,116 +257,33 @@ func (exporter *BaseOpenStackExporter) GetDnsConcurrencyCount() int {
 	return exporter.DnsConcurrentCount
 }
 
-// took from here:
-// https://github.com/gophercloud/utils/blob/4c0f6d93d3a9b027a21d9206b6bdd09123de7a09/internal/util.go#L87
-func pathOrContents(poc string) ([]byte, bool, error) {
-	if len(poc) == 0 {
-		return nil, false, nil
-	}
-
-	path := poc
-	if path[0] == '~' {
-		var err error
-		path, err = homedir.Expand(path)
-		if err != nil {
-			return []byte(path), true, err
-		}
-	}
-
-	if _, err := os.Stat(path); err == nil {
-		contents, err := os.ReadFile(path)
-		if err != nil {
-			return contents, true, err
-		}
-		return contents, true, nil
-	}
-
-	return []byte(poc), false, nil
-}
-
-func NewExporter(name, prefix, cloud string, disabledMetrics []string, endpointType string, collectTime bool, disableSlowMetrics bool, disableDeprecatedMetrics bool, disableCinderAgentUUID bool, domainID string, tenantID string, novaMetadataMapping *utils.LabelMappingFlag, dnsConcurrentCount int, uuidGenFunc func() (string, error), logger *slog.Logger) (OpenStackExporter, error) {
+func NewExporter(name string, opts ExporterOptions, logger *slog.Logger) (OpenStackExporter, error) {
 	var exporter OpenStackExporter
 	var err error
 	var transport http.RoundTripper
-	var tlsConfig tls.Config
 
-	optsv2 := clientconfigv2.ClientOpts{Cloud: cloud}
-
-	config, err := clientconfigv2.GetCloudFromYAML(&optsv2)
-	if err != nil {
-		return nil, err
-	}
-
-	var configureTransport = false
-	if !*config.Verify {
-		logger.Info("SSL verification disabled on transport")
-		tlsConfig.InsecureSkipVerify = true
-		configureTransport = true
-	} else if config.CACertFile != "" {
-		certPool, err := additionalTLSTrust(config.CACertFile, logger)
-		if err != nil {
-			logger.Error("Failed to include additional certificates to ca-trust", "err", err)
-		}
-		tlsConfig.RootCAs = certPool
-		configureTransport = true
-	}
-
-	// took from here:
-	// https://github.com/gophercloud/utils/blob/4c0f6d93d3a9b027a21d9206b6bdd09123de7a09/internal/util.go#L65
-	if config.ClientCertFile != "" && config.ClientKeyFile != "" {
-		clientCert, _, err := pathOrContents(config.ClientCertFile)
-		if err != nil {
-			return nil, fmt.Errorf("error reading Client Cert: %s", err)
-		}
-		clientKey, _, err := pathOrContents(config.ClientKeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("error reading Client Key: %s", err)
-		}
-		cert, err := tls.X509KeyPair(clientCert, clientKey)
-		if err != nil {
-			return nil, err
-		}
-		tlsConfig.Certificates = []tls.Certificate{cert}
-		configureTransport = true
-	}
-	if configureTransport {
-		transport = &http.Transport{TLSClientConfig: &tlsConfig}
-	}
+	optsv2 := clientconfigv2.ClientOpts{Cloud: opts.Cloud}
 
 	if _, ok := os.LookupEnv("OS_DEBUG"); ok {
-		if transport == nil {
-			transport = http.DefaultTransport
-		}
-
 		transport = &clientutilsv2.RoundTripper{
-			Rt:     transport,
+			Rt:     getNewHttpTransport(),
 			Logger: &clientutilsv2.DefaultLogger{},
 		}
 	}
 
-	clientV2, err := NewServiceClientV2(name, &optsv2, transport, endpointType)
+	clientV2, err := NewServiceClientV2(name, &optsv2, transport, opts.EndpointType)
 	if err != nil {
 		return nil, err
 	}
 
-	if uuidGenFunc == nil {
-		uuidGenFunc = uuid.GenerateUUID
+	if opts.UUIDGenFunc == nil {
+		opts.UUIDGenFunc = uuid.GenerateUUID
 	}
 
 	exporterConfig := ExporterConfig{
-		ClientV2:                 clientV2,
-		ServiceName:              name,
-		Prefix:                   prefix,
-		DisabledMetrics:          disabledMetrics,
-		CollectTime:              collectTime,
-		UUIDGenFunc:              uuidGenFunc,
-		DisableSlowMetrics:       disableSlowMetrics,
-		DisableDeprecatedMetrics: disableDeprecatedMetrics,
-		DisableCinderAgentUUID:   disableCinderAgentUUID,
-		DomainID:                 domainID,
-		TenantID:                 tenantID,
-		NovaMetadataMapping:      novaMetadataMapping,
-		DnsConcurrentCount:       dnsConcurrentCount,
+		ExporterOptions: opts,
+		ClientV2:        clientV2,
+		ServiceName:     name,
 	}
 
 	switch name {

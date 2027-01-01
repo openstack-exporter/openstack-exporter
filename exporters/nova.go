@@ -4,9 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"reflect"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/aggregates"
@@ -26,6 +27,12 @@ import (
 // Latest supported microversion for Nova which provides all metrics
 // See also: https://github.com/openstack-exporter/openstack-exporter/issues/249
 const novaLatestSupportedMicroversion = "2.87"
+
+// Nova stops serving the os-security-groups proxy API from microversion 2.36.
+const novaSecGroupsMaxMicroversion = "2.35"
+
+// Exporters can be rebuilt for each collection, so warn once per process.
+var novaSecGroupsNotFoundOnce sync.Once
 
 var knownServerStatuses = map[string]int{
 	"ACTIVE":            0,
@@ -61,7 +68,7 @@ type NovaExporter struct {
 
 var (
 	defaultNovaServerStatusLabels = []string{"id", "status", "name", "tenant_id", "user_id", "address_ipv4",
-		"address_ipv6", "host_id", "hypervisor_hostname", "uuid", "availability_zone", "flavor_id", "instance_libvirt"}
+		"address_ipv6", "host_id", "hypervisor_hostname", "uuid", "availability_zone", "flavor_id", "flavor_name", "instance_libvirt", "image_id"}
 
 	defaultNovaHypervisorLabels = []string{"hostname", "availability_zone", "aggregates"}
 	defaultNovaRunningVMLabels  = []string{"hostname", "availability_zone", "aggregates", "tenant_id"}
@@ -222,8 +229,13 @@ func ListHypervisors(ctx context.Context, exporter *BaseOpenStackExporter, ch ch
 			prometheus.GaugeValue, float64(hypervisor.CurrentWorkload), hypervisor.HypervisorHostname, availabilityZone, aggregates)
 
 		var vcpus int
-		if !reflect.ValueOf(hypervisor.CPUInfo).IsZero() {
-			vcpus = max(hypervisor.CPUInfo.Topology.Cells, 1) * hypervisor.CPUInfo.Topology.Sockets * hypervisor.CPUInfo.Topology.Cores * hypervisor.CPUInfo.Topology.Threads
+		cpuInfo := hypervisor.CPUInfo
+		// Check the values of the Topology fields instead of checking the struct for nil
+		if cpuInfo.Topology.Cores > 0 && cpuInfo.Topology.Threads > 0 && cpuInfo.Topology.Sockets > 0 {
+			vcpus = max(cpuInfo.Topology.Cells, 1) *
+				cpuInfo.Topology.Sockets *
+				cpuInfo.Topology.Cores *
+				cpuInfo.Topology.Threads
 		} else {
 			vcpus = hypervisor.VCPUs
 		}
@@ -334,8 +346,22 @@ func ListAZs(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- pro
 func ListComputeSecGroups(ctx context.Context, exporter *BaseOpenStackExporter, ch chan<- prometheus.Metric) error {
 	var allSecurityGroups []secgroups.SecurityGroup
 
-	allPagesSecurityGroups, err := secgroups.List(exporter.ClientV2).AllPages(ctx)
+	// A copy of the client is used to not affect other metrics.
+	client := *exporter.ClientV2
+	if ok, _ := utils.IsMicroversionAtLeast(client.Microversion, "2.36"); ok {
+		client.Microversion = novaSecGroupsMaxMicroversion
+	}
+
+	allPagesSecurityGroups, err := secgroups.List(&client).AllPages(ctx)
 	if err != nil {
+		// Neutron still provides security-group metrics, so a cloud that does
+		// not serve this endpoint should not fail the whole collection.
+		if gophercloud.ResponseCodeIs(err, http.StatusNotFound) {
+			novaSecGroupsNotFoundOnce.Do(func() {
+				exporter.logger.Warn("Nova os-security-groups endpoint not found; openstack_nova_security_groups is not exported, use openstack_neutron_security_groups instead")
+			})
+			return nil
+		}
 		return err
 	}
 
@@ -353,7 +379,6 @@ func ListAllServers(ctx context.Context, exporter *BaseOpenStackExporter, ch cha
 	type ServerWithExt = servers.Server
 
 	var allServers []ServerWithExt
-	var flavorIDMapper flavorIDMapper
 	serverListOption := getServerListOptions(exporter.TenantID)
 
 	allPagesServers, err := servers.List(exporter.ClientV2, serverListOption).AllPages(ctx)
@@ -366,26 +391,13 @@ func ListAllServers(ctx context.Context, exporter *BaseOpenStackExporter, ch cha
 		return err
 	}
 
-	// check if flavor.id present, if not - we probably got response like for 2.46+
-	var mapperRequired bool
-	for _, server := range allServers {
-		if _, ok := server.Flavor["id"]; !ok {
-			mapperRequired = true
-			break
-		}
-	}
-
-	mvAtLeast247, _ := utils.IsMicroversionAtLeast(exporter.ClientV2.Microversion, "2.47")
-	if mvAtLeast247 || mapperRequired {
-		// https://docs.openstack.org/api-ref/compute/#list-servers-detailed
-		// ***
-		// If micro-version is greater than 2.46,
-		// we need to retrieve all flavors once again and search for flavor_id by name,
-		// as flavor_id are only available in server's detail data up to that version.
-		flavorIDMapper, err = newFlavorIDMapper(ctx, exporter.ClientV2)
-		if err != nil {
-			return err
-		}
+	// https://docs.openstack.org/api-ref/compute/#list-servers-detailed
+	// ***
+	// Up to micro-version 2.46 the server's detail data has only the flavor ID,
+	// from 2.47 only the flavor name, so the other one comes from the flavor list.
+	flavorMapper, err := newFlavorMapper(ctx, exporter.ClientV2)
+	if err != nil {
+		return err
 	}
 
 	ch <- prometheus.MustNewConstMetric(exporter.Metrics["total_vms"].Metric,
@@ -413,20 +425,19 @@ func ListAllServers(ctx context.Context, exporter *BaseOpenStackExporter, ch cha
 	// Server status metrics
 	if !exporter.MetricIsDisabled("server_status") {
 		for _, server := range allServers {
-			labelValues := func() []string {
-				if flavorIDMapper == nil {
-					return []string{
-						server.ID, server.Status, server.Name, server.TenantID,
-						server.UserID, server.AccessIPv4, server.AccessIPv6, server.HostID, server.HypervisorHostname, server.ID,
-						server.AvailabilityZone, fmt.Sprintf("%v", server.Flavor["id"]), server.InstanceName,
-					}
+			imageID := ""
+			if server.Image != nil {
+				if val, exists := server.Image["id"]; exists {
+					imageID = fmt.Sprintf("%v", val)
 				}
-				return []string{
-					server.ID, server.Status, server.Name, server.TenantID,
-					server.UserID, server.AccessIPv4, server.AccessIPv6, server.HostID, server.HypervisorHostname, server.ID,
-					server.AvailabilityZone, flavorIDMapper.Search(server.Flavor["original_name"]), server.InstanceName,
-				}
-			}()
+			}
+
+			flavorID, flavorName := flavorMapper.Resolve(server.Flavor)
+			labelValues := []string{
+				server.ID, server.Status, server.Name, server.TenantID,
+				server.UserID, server.AccessIPv4, server.AccessIPv6, server.HostID, server.HypervisorHostname, server.ID,
+				server.AvailabilityZone, flavorID, flavorName, server.InstanceName, imageID,
+			}
 			metadataValues := exporter.NovaMetadataMapping.Extract(server.Metadata)
 
 			ch <- prometheus.MustNewConstMetric(exporter.Metrics["server_status"].Metric,
@@ -531,10 +542,13 @@ func aggregatesLabel(h string, hostToAggrMap map[string][]string) string {
 	return ""
 }
 
-// flavorIDMapper helper storage to map from Flavor Name to ID
-type flavorIDMapper map[string]string
+// flavorMapper helper storage to map between Flavor Name and ID
+type flavorMapper struct {
+	idByName map[string]string
+	nameByID map[string]string
+}
 
-func newFlavorIDMapper(ctx context.Context, cli *gophercloud.ServiceClient) (flavorIDMapper, error) {
+func newFlavorMapper(ctx context.Context, cli *gophercloud.ServiceClient) (*flavorMapper, error) {
 	allPagesFlavors, err := flavors.ListDetail(cli, flavors.ListOpts{AccessType: "None"}).AllPages(ctx)
 	if err != nil {
 		return nil, err
@@ -545,20 +559,27 @@ func newFlavorIDMapper(ctx context.Context, cli *gophercloud.ServiceClient) (fla
 		return nil, err
 	}
 
-	m := make(flavorIDMapper, len(allFlavors))
+	m := &flavorMapper{
+		idByName: make(map[string]string, len(allFlavors)),
+		nameByID: make(map[string]string, len(allFlavors)),
+	}
 	for _, f := range allFlavors {
-		m[f.Name] = f.ID
+		// flavor name is unique, making it suitable as a key
+		m.idByName[f.Name] = f.ID
+		m.nameByID[f.ID] = f.Name
 	}
 
 	return m, nil
 }
 
-func (s flavorIDMapper) Search(flavorName any) string {
-	// flavor name is unique, making it suitable as the key for searching
-	key, ok := flavorName.(string)
-	if !ok {
-		return ""
+// Resolve returns the ID and the name of a server's flavor.
+// The half that Nova did not return is empty for a flavor that is no longer in the flavor list.
+func (m *flavorMapper) Resolve(flavor map[string]any) (id, name string) {
+	if v, ok := flavor["id"]; ok {
+		id = fmt.Sprintf("%v", v)
+		return id, m.nameByID[id]
 	}
 
-	return s[key]
+	name, _ = flavor["original_name"].(string)
+	return m.idByName[name], name
 }

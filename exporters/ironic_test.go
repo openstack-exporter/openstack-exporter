@@ -54,9 +54,12 @@ func (suite *IronicTestSuite) TestIronicDriverInfoOptIn() {
 	for _, enabled := range []bool{false, true, false} {
 		suite.teardownFixtures()
 		suite.installFixtures()
-		exporter, err := NewExporter(suite.ServiceName, suite.Prefix, cloudName, nil, "public",
-			false, false, false, false, enabled, "", "", nil, 10, nil,
-			(*suite.Exporter).(*IronicExporter).logger)
+		exporter, err := NewExporter(suite.ServiceName, ExporterOptions{
+			Cloud:                  cloudName,
+			Prefix:                 suite.Prefix,
+			EndpointType:           "public",
+			EnableIronicDriverInfo: enabled,
+		}, (*suite.Exporter).(*IronicExporter).logger)
 		require.NoError(suite.T(), err)
 
 		expected := ironicExpectedUp

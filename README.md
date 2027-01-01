@@ -158,6 +158,9 @@ Flags:
                                  Disable the placement service exporter in strict mode
       --[no-]disable-service.sharev2
                                  Disable the sharev2 service exporter in strict mode
+      --[no-]disable-service.key-manager
+                                 Disable the key-manager service exporter (disabled unless
+                                 --no-disable-service.key-manager is given)
       --[no-]web.systemd-socket  Use systemd socket activation listeners instead of port listeners (Linux only).
       --web.listen-address=:9180 ...
                                  Addresses on which to expose metrics and web interface. Repeatable for multiple addresses.
@@ -186,6 +189,9 @@ Single-cloud service selection behavior:
 * `--no-disable-service.<service>` explicitly enables that exporter.
 * `--disable-service-autodetect` disables autodetection and treats remaining `AUTO` services as enabled (strict list mode from flags only).
 * In `--multi-cloud` mode, autodetection is not used; service flags define the configured set used by `/probe`.
+* The `key-manager` exporter is opt-in: it stays disabled in every mode, including with `--disable-service-autodetect` and `--multi-cloud`, unless `--no-disable-service.key-manager` is given. In `--multi-cloud` mode a request can also ask for it with `include_services`.
+
+The `key-manager` (Barbican) exporter only sees the project its credentials are scoped to, so its counts are for that project and not the whole cloud. It needs a project-scoped token that is allowed to list secrets, containers and orders (the `secrets:get`, `containers:get` and `orders:get` policies). It never reads secret payloads, so it doesn't need `secret:decrypt`. Barbican's default policies grant listing to the `member` role, which can also decrypt the project's non-private secrets, so a list-only credential needs a custom role and policy.
 
 Query Parameter | Description
 --- | ---
@@ -390,6 +396,10 @@ openstack_cinder_volume_status | 1.4 | 1.5 | deprecated in favor of openstack_ci
 
 Name     | Sample Labels                                                                                                                                                                                                                                                                                                         | Sample Value | Description
 ---------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------|------------
+openstack_barbican_containers| region="RegionOne"|1.0 (float)| Number of secret containers in the exporter's project
+openstack_barbican_orders| status="ERROR"|1.0 (float)| Number of orders in the exporter's project, by status
+openstack_barbican_secrets| region="RegionOne"|2.0 (float)| Number of secrets in the exporter's project
+openstack_barbican_up| region="RegionOne"|1.0 (float)| Service status (1=up, 0=down)
 openstack_cinder_agent_state| adminState="enabled",disabledReason="",hostname="devstack@lvmdriver-1",service="cinder-volume",uuid="3649e0f6-de80-ab6e-4f1c-351042d2f7fe",zone="nova"                                                                                                                                                                      |1.0 or 0 (bool)| Agent state (1=up, 0=down)
 openstack_cinder_backup_gb| id="2ef47aee-8844-490c-804d-2a8efe561c65",incremental="false",name="test-volume-backup",snapshot_id="",status="available",tenant_id="bab7d5c60cd041a0a36f7c4b6e1dd978",volume_id="173f7b48-c4c1-4e70-9acc-086b39073506"|1.0 (float)| Backup size in GB
 openstack_cinder_backups| region="RegionOne"|4.0 (float)| Total number of backups
@@ -420,6 +430,7 @@ openstack_designate_zones| region="RegionOne"                                   
 openstack_exporter_build_info| version="v2.0.0",revision="99599d6eb019d476ed0e73f7b144cc04fa56523b"                                                                                                                                                                                                                                                   |1.0 (float)| A metric with a constant '1' value labeled by version and revision from which openstack-exporter was built
 openstack_glance_image_bytes| id="1bea47ed-f6a9-463b-b423-14b9cca9ad27",image_type="image",name="cirros-0.3.2-x86_64-disk",tenant_id="5ef70662f8b34079a6eddb8da9d75fe8"                                                                                                                                                                                                |1.3167616e+07 (float)| Image size in bytes
 openstack_glance_image_created_at| hidden="false",id="1bea47ed-f6a9-463b-b423-14b9cca9ad27",image_type="image",name="cirros-0.3.2-x86_64-disk",status="active",tenant_id="5ef70662f8b34079a6eddb8da9d75fe8",visibility="public"                                                                                                                                                                       | 1.415380026e+09| Image creation timestamp
+openstack_glance_image_info| id="1bea47ed-f6a9-463b-b423-14b9cca9ad27",name="cirros-0.3.2-x86_64-disk",status="active",disk_format="qcow2",tags="",project_id="5ef70662f8b34079a6eddb8da9d75fe8" |1 (float)| Image information; each image has a value of 1
 openstack_glance_images| region="Region"                                                                                                                                                                                                                                                                                                       |1.0 (float)| Total number of images
 openstack_glance_up| region="RegionOne"                                                                                                                                                                                                                                                                                                               |1.0 (float)| Service status (1=up, 0=down)
 openstack_gnocchi_status_measures_to_process| region="RegionOne"                                                                                                                                                                                                                                                                                   |291.0 (float)| Number of measures to process
@@ -467,8 +478,12 @@ openstack_neutron_floating_ips| region="RegionOne"                              
 openstack_neutron_floating_ip| region="RegionOne",floating_ip_address="172.24.4.227",floating_network_id="1c93472c-4d8a-11ea-92e9-08002759fd91",fixed_ip_address="10.0.0.10",id="231facca-4d8a-11ea-a143-08002759fd91",port_id="",project_id="0042b7564d8a11eabc2d08002759fd91",router_id="",status="DOWN"                                                                                   |4.0 (float)| Floating IP status
 openstack_neutron_l3_agent_of_router| region="RegionOne",agent_admin_up="true",agent_alive="true",agent_host="dev-os-ctrl-02",ha_state="",l3_agent_id="ddbf087c-e38f-4a73-bcb3-c38f2a719a03",router_id="9daeb7dd-7e3f-4e44-8c42-c7a0e8c8a42f"                                                                                                               |1.0 (float)| L3 agent router assignment
 openstack_neutron_network | id="d32019d3-bc6e-4319-9c1d-6722fc136a22",is_external="false",is_shared="false",name="net1",provider_network_type="vlan",provider_physical_network="public",provider_segmentation_id="3",status="ACTIVE",subnets="54d6f61d-db07-451c-9ab3-b9609b6b6f0b",tags="tag1,tag2",tenant_id="4fd44f30292945e481c7b8a0c8908869" | 1 (float)| Network information
-openstack_neutron_network_ip_availabilities_total| region="RegionOne",network_id="23046ac4-67fc-4bf6-842b-875880019947",network_name="default-network",cidr="10.0.0.0/16",subnet_name="my-subnet",project_id="478340c7c6bf49c99ce40641fd13ba96"                                                                                                                          |253.0 (float)| Total available IPs in network
-openstack_neutron_network_ip_availabilities_used| region="RegionOne",network_id="23046ac4-67fc-4bf6-842b-875880019947",network_name="default-network",cidr="10.0.0.0/16",subnet_name="my-subnet",project_id="478340c7c6bf49c99ce40641fd13ba96"                                                                                                                          |151.0 (float)| Used IPs in network
+openstack_neutron_network_ip_availabilities_total| region="RegionOne",network_id="23046ac4-67fc-4bf6-842b-875880019947",network_name="default-network",cidr="10.0.0.0/16",subnet_name="my-subnet",project_id="478340c7c6bf49c99ce40641fd13ba96"                                                                                                                          |253.0 (float)| Total IPs reported by Neutron for the subnet (top-level `total_ips`, equal to the allocation pool size)
+openstack_neutron_network_ip_availabilities_used| region="RegionOne",network_id="23046ac4-67fc-4bf6-842b-875880019947",network_name="default-network",cidr="10.0.0.0/16",subnet_name="my-subnet",project_id="478340c7c6bf49c99ce40641fd13ba96"                                                                                                                          |151.0 (float)| Used IPs reported by Neutron for the subnet (top-level `used_ips`, counts the whole subnet). Note: dividing `used` by `total` mixes subnet and allocation-pool concepts and can exceed 100%; use the allocation-pool metrics below for utilization alerts
+openstack_neutron_network_ip_availabilities_subnet_total| region="RegionOne",network_id="23046ac4-67fc-4bf6-842b-875880019947",network_name="default-network",cidr="10.0.0.0/16",subnet_name="my-subnet",project_id="478340c7c6bf49c99ce40641fd13ba96"                                                                                                                          |254.0 (float)| Total IP addresses in the subnet (`ip_availability_details.total_ips_in_subnet`)
+openstack_neutron_network_ip_availabilities_subnet_used| region="RegionOne",network_id="23046ac4-67fc-4bf6-842b-875880019947",network_name="default-network",cidr="10.0.0.0/16",subnet_name="my-subnet",project_id="478340c7c6bf49c99ce40641fd13ba96"                                                                                                                          |151.0 (float)| Used IP addresses in the subnet (`ip_availability_details.used_ips_in_subnet`)
+openstack_neutron_network_ip_availabilities_allocation_pool_total| region="RegionOne",network_id="23046ac4-67fc-4bf6-842b-875880019947",network_name="default-network",cidr="10.0.0.0/16",subnet_name="my-subnet",project_id="478340c7c6bf49c99ce40641fd13ba96"                                                                                                                          |253.0 (float)| Total IP addresses in the subnet's allocation pool (`ip_availability_details.total_ips_in_allocation_pool`)
+openstack_neutron_network_ip_availabilities_allocation_pool_used| region="RegionOne",network_id="23046ac4-67fc-4bf6-842b-875880019947",network_name="default-network",cidr="10.0.0.0/16",subnet_name="my-subnet",project_id="478340c7c6bf49c99ce40641fd13ba96"                                                                                                                          |151.0 (float)| Used IP addresses in the subnet's allocation pool (`ip_availability_details.used_ips_in_allocation_pool`). Divide by the allocation-pool total for accurate "running out of IPs" utilization
 openstack_neutron_networks| region="RegionOne"                                                                                                                                                                                                                                                                                                    |25.0 (float)| Total number of networks
 openstack_neutron_ports_lb_not_active| region="RegionOne"                                                                                                                                                                                                                                                                                             |1.0 (float)| Number of load-balancer ports not active
 openstack_neutron_ports_no_ips| region="RegionOne"                                                                                                                                                                                                                                                                                                    |1.0 (float)| Number of ports without IPs
@@ -542,7 +557,7 @@ openstack_nova_quota_security_groups|tenant="admin",type="in_use"               
 openstack_nova_quota_server_group_members|tenant="admin",type="in_use"                                                                                                                                                                                                                                                            |1 (float)|Current usage of server group members for the tenant
 openstack_nova_quota_server_groups|tenant="admin",type="in_use"                                                                                                                                                                                                                                                                          |1 (float)|Current usage of server groups for the tenant
 openstack_nova_running_vms| region="RegionOne",hostname="compute-01",availability_zone="az1",aggregates="shared,ssd",tenant_id="tenant_id"                                                                                                                                                                                                         |12.0 (float)| Number of running VMs
-openstack_nova_security_groups| region="RegionOne"                                                                                                                                                                                                                                                                                                      |1.0 (float)| Total number of security groups
+openstack_nova_security_groups| region="RegionOne"                                                                                                                                                                                                                                                                                                      |1.0 (float)| Total number of security groups (queried at compute microversion 2.35 or lower; absent if Nova does not serve `os-security-groups`, use `openstack_neutron_security_groups` instead)
 openstack_nova_server_local_gb| id="27bb2854-b06a-48f5-ab4e-139817b8b8ff",name="openstack-monitoring-0",tenant_id="110f6313d2d346b4aa90eabe4970b62a"                                                                                                                                                                                                 | 10 (float)| Server local disk size
 openstack_nova_server_status| region="RegionOne",hostname="compute-01",id="id",name="name",tenant_id="tenant_id",user_id="user_id",address_ipv4="address_ipv4",address_ipv6="address_ipv6",host_id="host_id",uuid="uuid",availability_zone="availability_zone"                                                                                             |0.0 (float)| Server status
 openstack_nova_total_vms| region="RegionOne"                                                                                                                                                                                                                                                                                                    |12.0 (float)| Total number of VMs
@@ -622,6 +637,20 @@ Index | Status
 ## Example metrics
 
 ```text
+# HELP openstack_barbican_containers containers
+# TYPE openstack_barbican_containers gauge
+openstack_barbican_containers 1
+# HELP openstack_barbican_orders orders
+# TYPE openstack_barbican_orders gauge
+openstack_barbican_orders{status="ACTIVE"} 1
+openstack_barbican_orders{status="ERROR"} 1
+openstack_barbican_orders{status="PENDING"} 0
+# HELP openstack_barbican_secrets secrets
+# TYPE openstack_barbican_secrets gauge
+openstack_barbican_secrets 2
+# HELP openstack_barbican_up up
+# TYPE openstack_barbican_up gauge
+openstack_barbican_up 1
 # HELP openstack_cinder_agent_state agent_state
 # TYPE openstack_cinder_agent_state counter
 openstack_cinder_agent_state{adminState="enabled",hostname="compute-node-01",region="Region",service="cinder-backup",zone="nova"} 1.0
@@ -1323,7 +1352,7 @@ openstack_nova_security_groups{region="Region"} 5.0
 openstack_nova_server_local_gb{id="27bb2854-b06a-48f5-ab4e-139817b8b8ff",name="openstack-monitoring-0",tenant_id="110f6313d2d346b4aa90eabe4970b62a"} 10
 # HELP openstack_nova_server_status server_status
 # TYPE openstack_nova_server_status gauge
-openstack_nova_server_status{address_ipv4="1.2.3.4",address_ipv6="80fe::",availability_zone="nova",flavor_id="1",host_id="2091634baaccdc4c5a1d57069c833e402921df696b7f970791b12ec6",hypervisor_hostname="fake-mini",id="2ce4c5b3-2866-4972-93ce-77a2ea46a7f9",name="new-server-test",status="ACTIVE",tenant_id="6f70656e737461636b20342065766572",user_id="fake",uuid="2ce4c5b3-2866-4972-93ce-77a2ea46a7f9"} 0
+openstack_nova_server_status{address_ipv4="1.2.3.4",address_ipv6="80fe::",availability_zone="nova",flavor_id="1",flavor_name="m1.tiny",host_id="2091634baaccdc4c5a1d57069c833e402921df696b7f970791b12ec6",hypervisor_hostname="fake-mini",id="2ce4c5b3-2866-4972-93ce-77a2ea46a7f9",name="new-server-test",status="ACTIVE",tenant_id="6f70656e737461636b20342065766572",user_id="fake",uuid="2ce4c5b3-2866-4972-93ce-77a2ea46a7f9"} 0
 # HELP openstack_nova_total_vms total_vms
 # TYPE openstack_nova_total_vms gauge
 openstack_nova_total_vms{region="Region"} 23.0

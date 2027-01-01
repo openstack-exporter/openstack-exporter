@@ -277,6 +277,21 @@ The following metrics are filtered for the domain ID provided (the others remain
 * `openstack_nova_limits_instances_max`
 * `openstack_nova_limits_instances_used`
 
+### Optional Nova usage metrics
+
+Set `OS_EXPORTER_QUOTA_DETAILS=true` to count metadata items per server with
+`openstack_nova_server_metadata_items{tenant_id,server_id}`. This reuses the
+server list and emits no metadata keys or values. Missing metadata is omitted.
+An empty metadata map produces zero.
+
+Set `OS_EXPORTER_KEYPAIR_USAGE=true` to count key pairs per Keystone user
+with `openstack_nova_user_key_pairs{user_id}`. Nova stores key pairs by user.
+This slow collector requires Keystone user listing and permission to read
+key pair lists for other users, with Compute API 2.35 or newer. It respects
+the configured identity domain and skips project-scoped exports. Expect at
+least one request per user on each collection. Key names and material are
+never exported. Both options are off by default.
+
 ### Cache mechanism
 
 Enabling the cache with `--cache` changes the exporter's metric collection and delivery:

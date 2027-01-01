@@ -262,6 +262,12 @@ The following metrics are filtered for the domain ID provided (the others remain
 * `openstack_cinder_limits_volume_used_gb`
 * `openstack_cinder_limits_backup_max_gb`
 * `openstack_cinder_limits_backup_used_gb`
+* `openstack_cinder_limits_volumes_max`
+* `openstack_cinder_limits_volumes_used`
+* `openstack_cinder_limits_snapshots_max`
+* `openstack_cinder_limits_snapshots_used`
+* `openstack_cinder_limits_backups_max`
+* `openstack_cinder_limits_backups_used`
 
 #### Keystone
 
@@ -356,6 +362,12 @@ limits_volume_max_gb | cinder
 limits_volume_used_gb |  cinder
 limits_backup_max_gb | cinder
 limits_backup_used_gb | cinder
+limits_volumes_max | cinder
+limits_volumes_used | cinder
+limits_snapshots_max | cinder
+limits_snapshots_used | cinder
+limits_backups_max | cinder
+limits_backups_used | cinder
 image_bytes | glance
 image_created_at | glance
 stats_bytes_in | loadbalancer
@@ -390,6 +402,12 @@ openstack_cinder_limits_backup_max_gb| tenant="demo-project",tenant_id="0c4e939a
 openstack_cinder_limits_backup_used_gb| tenant="demo-project",tenant_id="0c4e939acacf4376bdcd1129f1a054ad"                                                                                                                                                                                                                                                    |0.0 (float)| Used backup size
 openstack_cinder_limits_volume_max_gb| tenant="demo-project",tenant_id="0c4e939acacf4376bdcd1129f1a054ad"                                                                                                                                                                                                                                                    |40000.0 (float)| Maximum volume size limit
 openstack_cinder_limits_volume_used_gb| tenant="demo-project",tenant_id="0c4e939acacf4376bdcd1129f1a054ad"                                                                                                                                                                                                                                                    |40000.0 (float)| Used volume size
+openstack_cinder_limits_volumes_max| tenant="demo-project",tenant_id="0c4e939acacf4376bdcd1129f1a054ad"                                                                                                                                                                                                                                                    |10.0 (float)| Maximum number of volumes, -1 for unlimited
+openstack_cinder_limits_volumes_used| tenant="demo-project",tenant_id="0c4e939acacf4376bdcd1129f1a054ad"                                                                                                                                                                                                                                                    |3.0 (float)| Number of volumes in use
+openstack_cinder_limits_snapshots_max| tenant="demo-project",tenant_id="0c4e939acacf4376bdcd1129f1a054ad"                                                                                                                                                                                                                                                    |20.0 (float)| Maximum number of snapshots, -1 for unlimited
+openstack_cinder_limits_snapshots_used| tenant="demo-project",tenant_id="0c4e939acacf4376bdcd1129f1a054ad"                                                                                                                                                                                                                                                    |2.0 (float)| Number of snapshots in use
+openstack_cinder_limits_backups_max| tenant="demo-project",tenant_id="0c4e939acacf4376bdcd1129f1a054ad"                                                                                                                                                                                                                                                    |30.0 (float)| Maximum number of backups, -1 for unlimited
+openstack_cinder_limits_backups_used| tenant="demo-project",tenant_id="0c4e939acacf4376bdcd1129f1a054ad"                                                                                                                                                                                                                                                    |1.0 (float)| Number of backups in use
 openstack_cinder_pool_capacity_free_gb| name="i666testhost@FastPool01",vendor_name="EMC",volume_backend_name="VNX_Pool"                                                                                                                                                                                                                                             |636.316 (float)| Pool free capacity in GB
 openstack_cinder_pool_capacity_total_gb| name="i666testhost@FastPool01",vendor_name="EMC",volume_backend_name="VNX_Pool"                                                                                                                                                                                                                                            |1692.429 (float)| Pool total capacity in GB
 openstack_cinder_snapshot_gb| id="b1323cda-8e4b-41c1-afc5-2fc791809c8c",name="test-volume-snapshot",status="available",tenant_id="bab7d5c60cd041a0a36f7c4b6e1dd978",volume_id="173f7b48-c4c1-4e70-9acc-086b39073506"|1.0 (float)| Snapshot size in GB

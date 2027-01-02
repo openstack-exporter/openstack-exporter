@@ -44,6 +44,12 @@ func TestBaremetalIntegration(t *testing.T) {
 			"retired_reason",
 			"serial_number",
 			"traits",
+			"vendor",
+			"memory_mb",
+			"cpus",
+			"local_gb",
+			"cpu_arch",
+			"capabilities",
 		)
 	})
 
